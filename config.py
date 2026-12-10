@@ -14,6 +14,7 @@ else:
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "")
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -54,10 +55,23 @@ def get_live_openai_model():
     return current_model.strip()
 
 
+def get_live_telegram_token():
+    load_dotenv(override=True)
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    return token.strip()
+
+
+def get_live_telegram_proxy():
+    load_dotenv(override=True)
+    proxy_url = os.getenv("TELEGRAM_PROXY", "")
+    return proxy_url.strip()
+
+
 def check_missing_secrets():
     missing_list = []
 
-    if TELEGRAM_BOT_TOKEN == "" or "your_" in TELEGRAM_BOT_TOKEN:
+    live_tg = get_live_telegram_token()
+    if live_tg == "" or "your_" in live_tg:
         missing_list.append("TELEGRAM_BOT_TOKEN")
 
     live_key = get_live_openai_key()
