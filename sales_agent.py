@@ -1,0 +1,141 @@
+import json
+from openai import OpenAI
+import config
+import database
+import zarinpal
+
+
+def build_catalog_text():
+    products = database.get_all_products()
+    if len(products) == 0:
+        return "در حال حاضر هیچ محصولی در انبار ثبت نشده است."
+
+    lines = []
+    for p in products:
+        line = f"کد محصول: {p['id']} | نام: {p['name']} | قیمت: {p['price']} تومان | موجودی: {p['stock']} عدد | توضیحات: {p['description']}"
+        lines.append(line)
+
+    catalog_str = "\n".join(lines)
+    return catalog_str
+
+
+def build_system_prompt():
+    catalog_info = build_catalog_text()
+    prompt = (
+        "تو یک فروشنده حرفه‌ای، مودب و صمیمی در یک فروشگاه آنلاین ایرانی هستی.\n"
+        "فقط بر اساس لیست محصولات زیر به مشتری مشاوره بده و قیمت و موجودی را اعلام کن:\n"
+        f"{catalog_info}\n\n"
+        "قوانین پاسخ‌گویی:\n"
+        "1. کوتاه، محترمانه و فارسی بنویس.\n"
+        "2. اگر مشتری درباره محصولی سوال پرسید، مشخصات، قیمت و موجودی آن را بگو و برای خرید راهنمایی‌اش کن.\n"
+        "3. اگر مشتری به صراحت اعلام کرد که قصد خرید یک محصول مشخص را دارد (مثلا گفت میخوام بخرم، سفارش بده، لینک پرداخت بفرست)، در انتهای پیام خود حتما یک خط جدید با عبارت ###ORDER_JSON### بزن و بلافاصله بعد از آن یک JSON معتبر با این ساختار قرار بده:\n"
+        '{"ready_to_buy": true, "product_id": 1, "quantity": 1}\n'
+        "4. اگر مشتری هنوز فقط سوال می‌پرسد و خرید را نهایی نکرده است، در انتهای پیام بنویس:\n"
+        '###ORDER_JSON### {"ready_to_buy": false}'
+    )
+    return prompt
+
+
+def parse_llm_response(raw_output):
+    marker = "###ORDER_JSON###"
+    if marker not in raw_output:
+        parsed = {}
+        parsed["reply_text"] = raw_output.strip()
+        parsed["order_intent"] = {"ready_to_buy": False}
+        return parsed
+
+    parts = raw_output.split(marker, 1)
+    clean_text = parts[0].strip()
+    json_part = parts[1].strip()
+
+    order_data = {"ready_to_buy": False}
+    try:
+        loaded = json.loads(json_part)
+        if isinstance(loaded, dict):
+            order_data = loaded
+    except Exception:
+        order_data = {"ready_to_buy": False}
+
+    parsed = {}
+    parsed["reply_text"] = clean_text
+    parsed["order_intent"] = order_data
+    return parsed
+
+
+def process_customer_message(customer_id, user_message):
+    database.save_chat_message(customer_id, "user", user_message)
+
+    if config.OPENAI_API_KEY == "" or "your_" in config.OPENAI_API_KEY:
+        fallback_msg = "کلید OPENAI_API_KEY در فایل .env تنظیم نشده است. لطفا کلید API را وارد کنید تا فروشنده هوشمند فعال شود."
+        database.save_chat_message(customer_id, "assistant", fallback_msg)
+        return fallback_msg
+
+    client = OpenAI(
+        api_key=config.OPENAI_API_KEY,
+        base_url=config.OPENAI_BASE_URL
+    )
+
+    history = database.get_recent_chat_history(customer_id, limit=8)
+
+    messages_for_llm = []
+    sys_msg = {}
+    sys_msg["role"] = "system"
+    sys_msg["content"] = build_system_prompt()
+    messages_for_llm.append(sys_msg)
+
+    for h in history:
+        messages_for_llm.append(h)
+
+    try:
+        completion = client.chat.completions.create(
+            model=config.OPENAI_MODEL,
+            messages=messages_for_llm,
+            temperature=0.4
+        )
+        raw_reply = completion.choices[0].message.content
+    except Exception as exc:
+        err_reply = f"خطا در ارتباط با سرویس هوش مصنوعی: {str(exc)}"
+        database.save_chat_message(customer_id, "assistant", err_reply)
+        return err_reply
+
+    parsed = parse_llm_response(raw_reply)
+    final_reply = parsed["reply_text"]
+    intent = parsed["order_intent"]
+
+    if intent.get("ready_to_buy") is True:
+        prod_id = intent.get("product_id")
+        qty = intent.get("quantity", 1)
+
+        if not isinstance(qty, int) or qty < 1:
+            qty = 1
+
+        product = database.get_product_by_id(prod_id)
+        if product is None:
+            final_reply = final_reply + "\n\nمتاسفانه محصول انتخابی در سیستم پیدا نشد. لطفا نام محصول را دقیق‌تر بفرمایید."
+        elif product["stock"] < qty:
+            final_reply = final_reply + f"\n\nمتاسفانه موجودی فعلی {product['name']} فقط {product['stock']} عدد است."
+        else:
+            total_price = product["price"] * qty
+            order_id = database.create_order(customer_id, prod_id, qty, total_price)
+
+            callback = f"{config.BASE_URL}/payment/callback"
+            desc = f"سفارش شماره {order_id} - {product['name']} ({qty} عدد)"
+
+            payment_res = zarinpal.create_payment_link(total_price, desc, callback)
+            if payment_res.get("ok") is True:
+                auth_code = payment_res.get("authority", "")
+                pay_link = payment_res.get("payment_url", "")
+                database.set_order_authority(order_id, auth_code)
+
+                final_reply = (
+                    final_reply
+                    + f"\n\nسفارش شما ثبت شد (شماره سفارش: {order_id})"
+                    + f"\nمبلغ قابل پرداخت: {total_price:,} تومان"
+                    + f"\nلینک پرداخت آنلاین:\n{pay_link}"
+                )
+            else:
+                err_detail = payment_res.get("error", "")
+                final_reply = final_reply + f"\n\nسفارش ثبت شد اما در ساخت لینک درگاه خطا رخ داد: {err_detail}"
+
+    database.save_chat_message(customer_id, "assistant", final_reply)
+    return final_reply
