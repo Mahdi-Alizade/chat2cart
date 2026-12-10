@@ -1,7 +1,7 @@
 import os
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
 APP_ENV = os.getenv("APP_ENV", "development")
 
@@ -36,13 +36,32 @@ if clean_db_name == "":
 DB_FILE = clean_db_name
 
 
+def get_live_openai_key():
+    load_dotenv(override=True)
+    current_key = os.getenv("OPENAI_API_KEY", "")
+    return current_key.strip()
+
+
+def get_live_openai_base_url():
+    load_dotenv(override=True)
+    current_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    return current_url.strip()
+
+
+def get_live_openai_model():
+    load_dotenv(override=True)
+    current_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    return current_model.strip()
+
+
 def check_missing_secrets():
     missing_list = []
 
     if TELEGRAM_BOT_TOKEN == "" or "your_" in TELEGRAM_BOT_TOKEN:
         missing_list.append("TELEGRAM_BOT_TOKEN")
 
-    if OPENAI_API_KEY == "" or "your_" in OPENAI_API_KEY:
+    live_key = get_live_openai_key()
+    if live_key == "" or "your_" in live_key:
         missing_list.append("OPENAI_API_KEY")
 
     if ZARINPAL_MERCHANT_ID == "":
