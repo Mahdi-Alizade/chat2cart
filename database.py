@@ -72,7 +72,7 @@ def init_db():
 def get_all_products():
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, name, price, stock, description FROM products")
+    cursor.execute("SELECT id, name, price, stock, description FROM products ORDER BY id DESC")
     rows = cursor.fetchall()
     conn.close()
 
@@ -109,6 +109,49 @@ def get_product_by_id(product_id):
     prod["stock"] = row[3]
     prod["description"] = row[4]
     return prod
+
+
+def add_product(name, price, stock, description):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO products (name, price, stock, description) VALUES (?, ?, ?, ?)",
+        (name, price, stock, description)
+    )
+    new_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return new_id
+
+
+def update_product_stock(product_id, new_stock):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE products SET stock = ? WHERE id = ?",
+        (new_stock, product_id)
+    )
+    updated_rows = cursor.rowcount
+    conn.commit()
+    conn.close()
+    if updated_rows > 0:
+        return True
+    return False
+
+
+def delete_product(product_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM products WHERE id = ?",
+        (product_id,)
+    )
+    deleted_rows = cursor.rowcount
+    conn.commit()
+    conn.close()
+    if deleted_rows > 0:
+        return True
+    return False
 
 
 def save_chat_message(customer_id, role, message_text):
