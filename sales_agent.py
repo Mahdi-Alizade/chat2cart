@@ -62,41 +62,112 @@ def parse_llm_response(raw_output):
     return parsed
 
 
+def extract_quantity_from_text(text):
+    persian_digits = {
+        "۱": "1",
+        "۲": "2",
+        "۳": "3",
+        "۴": "4",
+        "۵": "5",
+        "۶": "6",
+        "۷": "7",
+        "۸": "8",
+        "۹": "9"
+    }
+    normalized = text
+    for fa_num, en_num in persian_digits.items():
+        normalized = normalized.replace(fa_num, en_num)
+
+    words = normalized.split(" ")
+    for w in words:
+        clean_w = w.strip()
+        if clean_w.isdigit():
+            val = int(clean_w)
+            if val > 0 and val < 50:
+                return val
+
+    return 1
+
+
+def generate_mock_llm_output(user_message):
+    products = database.get_all_products()
+    selected_product = None
+
+    for item in products:
+        first_word = item["name"].split(" ")[0]
+        if item["name"] in user_message or first_word in user_message:
+            selected_product = item
+            break
+
+    if selected_product is None and len(products) > 0:
+        selected_product = products[0]
+
+    buy_keywords = ["میخوام", "می‌خوام", "خرید", "سفارش", "لینک", "بده", "بخرم"]
+    wants_to_buy = False
+    for kw in buy_keywords:
+        if kw in user_message:
+            wants_to_buy = True
+            break
+
+    if selected_product is None:
+        return 'سلام! در حال حاضر محصولی در انبار موجود نیست.\n###ORDER_JSON### {"ready_to_buy": false}'
+
+    if wants_to_buy:
+        qty = extract_quantity_from_text(user_message)
+        order_json = json.dumps({
+            "ready_to_buy": True,
+            "product_id": selected_product["id"],
+            "quantity": qty
+        })
+        text_part = f"حتما! {qty} عدد {selected_product['name']} برای شما در نظر گرفته شد. در حال صدور فاکتور و لینک پرداخت هستم..."
+        return f"{text_part}\n###ORDER_JSON### {order_json}"
+
+    info_text = (
+        f"سلام! محصول {selected_product['name']} با مشخصات ({selected_product['description']}) موجود است. "
+        f"قیمت هر عدد {selected_product['price']:,} تومان و موجودی انبار {selected_product['stock']} عدد می‌باشد. "
+        "اگر قصد خرید دارید تعداد را بفرمایید تا لینک پرداخت برایتان ارسال شود."
+    )
+    return f'{info_text}\n###ORDER_JSON### {{"ready_to_buy": false}}'
+
+
 def process_customer_message(customer_id, user_message):
     database.save_chat_message(customer_id, "user", user_message)
 
     if config.OPENAI_API_KEY == "" or "your_" in config.OPENAI_API_KEY:
-        fallback_msg = "کلید OPENAI_API_KEY در فایل .env تنظیم نشده است. لطفا کلید API را وارد کنید تا فروشنده هوشمند فعال شود."
+        fallback_msg = "کلید OPENAI_API_KEY در فایل .env تنظیم نشده است. لطفا کلید API یا عبارت mock را وارد کنید."
         database.save_chat_message(customer_id, "assistant", fallback_msg)
         return fallback_msg
 
-    client = OpenAI(
-        api_key=config.OPENAI_API_KEY,
-        base_url=config.OPENAI_BASE_URL
-    )
-
-    history = database.get_recent_chat_history(customer_id, limit=8)
-
-    messages_for_llm = []
-    sys_msg = {}
-    sys_msg["role"] = "system"
-    sys_msg["content"] = build_system_prompt()
-    messages_for_llm.append(sys_msg)
-
-    for h in history:
-        messages_for_llm.append(h)
-
-    try:
-        completion = client.chat.completions.create(
-            model=config.OPENAI_MODEL,
-            messages=messages_for_llm,
-            temperature=0.4
+    if config.OPENAI_API_KEY.lower() == "mock":
+        raw_reply = generate_mock_llm_output(user_message)
+    else:
+        client = OpenAI(
+            api_key=config.OPENAI_API_KEY,
+            base_url=config.OPENAI_BASE_URL
         )
-        raw_reply = completion.choices[0].message.content
-    except Exception as exc:
-        err_reply = f"خطا در ارتباط با سرویس هوش مصنوعی: {str(exc)}"
-        database.save_chat_message(customer_id, "assistant", err_reply)
-        return err_reply
+
+        history = database.get_recent_chat_history(customer_id, limit=8)
+
+        messages_for_llm = []
+        sys_msg = {}
+        sys_msg["role"] = "system"
+        sys_msg["content"] = build_system_prompt()
+        messages_for_llm.append(sys_msg)
+
+        for h in history:
+            messages_for_llm.append(h)
+
+        try:
+            completion = client.chat.completions.create(
+                model=config.OPENAI_MODEL,
+                messages=messages_for_llm,
+                temperature=0.4
+            )
+            raw_reply = completion.choices[0].message.content
+        except Exception as exc:
+            err_reply = f"خطا در ارتباط با سرویس هوش مصنوعی: {str(exc)}"
+            database.save_chat_message(customer_id, "assistant", err_reply)
+            return err_reply
 
     parsed = parse_llm_response(raw_reply)
     final_reply = parsed["reply_text"]
