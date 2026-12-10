@@ -1,0 +1,28 @@
+# محیط مجازی پایتون
+venv/
+.venv/
+env/
+
+# فایل‌های حساس و کلیدهای API
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# فایل‌های کش پایتون
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# دیتابیس محلی و لاگ‌ها
+*.sqlite3
+*.db
+*.log
+
+# تنظیمات ادیتورها
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
