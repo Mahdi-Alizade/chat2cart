@@ -29,9 +29,15 @@ def init_db():
             quantity INTEGER NOT NULL,
             total_amount INTEGER NOT NULL,
             status TEXT NOT NULL,
-            authority TEXT
+            authority TEXT,
+            ref_id TEXT
         )
     """)
+
+    try:
+        cursor.execute("ALTER TABLE orders ADD COLUMN ref_id TEXT")
+    except sqlite3.OperationalError:
+        pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS chat_logs (
@@ -42,7 +48,6 @@ def init_db():
         )
     """)
 
-    # بررسی اینکه اگر محصولی ثبت نشده دو مورد نمونه اضافه شود
     cursor.execute("SELECT COUNT(*) FROM products")
     row = cursor.fetchone()
     total_products = 0
@@ -84,19 +89,165 @@ def get_all_products():
     return products_list
 
 
-def find_product_by_keyword(user_text):
-    all_items = get_all_products()
-    cleaned_text = user_text.strip()
+def get_product_by_id(product_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, name, price, stock, description FROM products WHERE id = ?",
+        (product_id,)
+    )
+    row = cursor.fetchone()
+    conn.close()
 
-    for prod in all_items:
-        prod_name = prod["name"]
-        if prod_name in cleaned_text:
-            return prod
+    if row is None:
+        return None
 
-        # چک کردن کلمات کلیدی کوتاه‌تر مثل تی‌شرت یا هودی
-        name_parts = prod_name.split(" ")
-        first_word = name_parts[0]
-        if len(first_word) > 2 and first_word in cleaned_text:
-            return prod
+    prod = {}
+    prod["id"] = row[0]
+    prod["name"] = row[1]
+    prod["price"] = row[2]
+    prod["stock"] = row[3]
+    prod["description"] = row[4]
+    return prod
 
-    return None
+
+def save_chat_message(customer_id, role, message_text):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO chat_logs (customer_id, role, message_text) VALUES (?, ?, ?)",
+        (customer_id, role, message_text)
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_recent_chat_history(customer_id, limit=8):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT role, message_text FROM chat_logs WHERE customer_id = ? ORDER BY id DESC LIMIT ?",
+        (customer_id, limit)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    history = []
+    for r in reversed(rows):
+        msg_obj = {}
+        msg_obj["role"] = r[0]
+        msg_obj["content"] = r[1]
+        history.append(msg_obj)
+
+    return history
+
+
+def create_order(customer_id, product_id, quantity, total_amount):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO orders (customer_id, product_id, quantity, total_amount, status) VALUES (?, ?, ?, ?, ?)",
+        (customer_id, product_id, quantity, total_amount, "pending")
+    )
+    new_order_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return new_order_id
+
+
+def set_order_authority(order_id, authority):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE orders SET authority = ? WHERE id = ?",
+        (authority, order_id)
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_order_by_authority(authority):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id FROM orders WHERE authority = ?",
+        (authority,)
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    order_data = {}
+    order_data["id"] = row[0]
+    order_data["customer_id"] = row[1]
+    order_data["product_id"] = row[2]
+    order_data["quantity"] = row[3]
+    order_data["total_amount"] = row[4]
+    order_data["status"] = row[5]
+    order_data["authority"] = row[6]
+    order_data["ref_id"] = row[7]
+    return order_data
+
+
+def mark_order_paid_and_reduce_stock(order_id, ref_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT product_id, quantity, status FROM orders WHERE id = ?",
+        (order_id,)
+    )
+    row = cursor.fetchone()
+
+    if row is None:
+        conn.close()
+        return False
+
+    prod_id = row[0]
+    qty = row[1]
+    current_status = row[2]
+
+    if current_status == "paid":
+        conn.close()
+        return True
+
+    cursor.execute(
+        "UPDATE orders SET status = ?, ref_id = ? WHERE id = ?",
+        ("paid", str(ref_id), order_id)
+    )
+
+    cursor.execute(
+        "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
+        (qty, prod_id, qty)
+    )
+
+    conn.commit()
+    conn.close()
+    return True
+
+
+def get_all_orders():
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id FROM orders ORDER BY id DESC"
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    orders_list = []
+    for r in rows:
+        item = {}
+        item["id"] = r[0]
+        item["customer_id"] = r[1]
+        item["product_id"] = r[2]
+        item["quantity"] = r[3]
+        item["total_amount"] = r[4]
+        item["status"] = r[5]
+        item["authority"] = r[6]
+        item["ref_id"] = r[7]
+        orders_list.append(item)
+
+    return orders_list
