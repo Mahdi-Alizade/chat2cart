@@ -133,17 +133,18 @@ def generate_mock_llm_output(user_message):
 def process_customer_message(customer_id, user_message):
     database.save_chat_message(customer_id, "user", user_message)
 
-    if config.OPENAI_API_KEY == "" or "your_" in config.OPENAI_API_KEY:
+    api_key = config.get_live_openai_key()
+    if api_key == "" or "your_" in api_key:
         fallback_msg = "کلید OPENAI_API_KEY در فایل .env تنظیم نشده است. لطفا کلید API یا عبارت mock را وارد کنید."
         database.save_chat_message(customer_id, "assistant", fallback_msg)
         return fallback_msg
 
-    if config.OPENAI_API_KEY.lower() == "mock":
+    if api_key.lower() == "mock":
         raw_reply = generate_mock_llm_output(user_message)
     else:
         client = OpenAI(
-            api_key=config.OPENAI_API_KEY,
-            base_url=config.OPENAI_BASE_URL
+            api_key=api_key,
+            base_url=config.get_live_openai_base_url()
         )
 
         history = database.get_recent_chat_history(customer_id, limit=8)
@@ -159,7 +160,7 @@ def process_customer_message(customer_id, user_message):
 
         try:
             completion = client.chat.completions.create(
-                model=config.OPENAI_MODEL,
+                model=config.get_live_openai_model(),
                 messages=messages_for_llm,
                 temperature=0.4
             )
