@@ -1,10 +1,12 @@
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 import uvicorn
 import config
 import database
 import sales_agent
 import zarinpal
+import telegram_bot
 
 app = FastAPI(title="Chat2Cart Core API")
 
@@ -12,6 +14,71 @@ app = FastAPI(title="Chat2Cart Core API")
 class ChatMessageRequest(BaseModel):
     customer_id: str
     text: str
+
+
+def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
+    badge_color = "#16a34a"
+    if not is_success:
+        badge_color = "#dc2626"
+
+    extra_rows = ""
+    if order_id != "":
+        extra_rows = extra_rows + f"<p><strong>شماره سفارش:</strong> {order_id}</p>"
+    if ref_id != "":
+        extra_rows = extra_rows + f"<p><strong>کد پیگیری بانکی:</strong> {ref_id}</p>"
+
+    html_content = f"""
+    <!DOCTYPE html>
+    <html lang="fa" dir="rtl">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>{title}</title>
+        <style>
+            body {{
+                font-family: Tahoma, sans-serif;
+                background-color: #f3f4f6;
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                height: 100vh;
+                margin: 0;
+            }}
+            .card {{
+                background: #ffffff;
+                padding: 32px;
+                border-radius: 12px;
+                box-shadow: 0 4px 16px rgba(0,0,0,0.08);
+                max-width: 420px;
+                width: 90%;
+                text-align: center;
+            }}
+            .status-dot {{
+                display: inline-block;
+                padding: 8px 18px;
+                border-radius: 20px;
+                background-color: {badge_color};
+                color: #ffffff;
+                font-weight: bold;
+                margin-bottom: 16px;
+            }}
+            p {{
+                color: #374151;
+                line-height: 1.8;
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="card">
+            <div class="status-dot">{title}</div>
+            <p>{message}</p>
+            {extra_rows}
+            <p style="margin-top: 20px; font-size: 13px; color: #6b7280;">می‌توانید این صفحه را ببندید و به گفتگو در ربات برگردید.</p>
+        </div>
+    </body>
+    </html>
+    """
+    return html_content
 
 
 @app.on_event("startup")
@@ -63,39 +130,60 @@ def test_customer_chat(payload: ChatMessageRequest):
     return result
 
 
-@app.get("/payment/callback")
+@app.get("/payment/callback", response_class=HTMLResponse)
 def zarinpal_callback(Authority: str = "", Status: str = ""):
     if Authority == "":
-        return {"ok": False, "message": "کد پیگیری تراکنش ارسال نشده است."}
+        page = build_receipt_html("خطا در تراکنش", "کد پیگیری تراکنش ارسال نشده است.", is_success=False)
+        return HTMLResponse(content=page, status_code=400)
 
     order = database.get_order_by_authority(Authority)
     if order is None:
-        return {"ok": False, "message": "سفارشی با این کد پیگیری یافت نشد."}
+        page = build_receipt_html("سفارش یافت نشد", "سفارشی با این کد پیگیری در سیستم ثبت نشده است.", is_success=False)
+        return HTMLResponse(content=page, status_code=404)
 
     if Status != "OK":
-        return {
-            "ok": False,
-            "order_id": order["id"],
-            "message": "پرداخت توسط کاربر لغو شد یا ناموفق بود."
-        }
+        page = build_receipt_html(
+            "پرداخت ناموفق",
+            "پرداخت توسط کاربر لغو شد یا از سمت بانک تکمیل نگردید.",
+            order_id=str(order["id"]),
+            is_success=False
+        )
+        return HTMLResponse(content=page, status_code=200)
 
     verify_res = zarinpal.verify_payment(order["total_amount"], Authority)
     if verify_res.get("ok") is True:
-        ref_id = verify_res.get("ref_id", "")
+        ref_id = str(verify_res.get("ref_id", ""))
+        already_paid = (order["status"] == "paid")
         database.mark_order_paid_and_reduce_stock(order["id"], ref_id)
-        return {
-            "ok": True,
-            "order_id": order["id"],
-            "ref_id": ref_id,
-            "message": "پرداخت با موفقیت تایید شد و موجودی انبار به‌روزرسانی گردید."
-        }
 
-    return {
-        "ok": False,
-        "order_id": order["id"],
-        "message": "تایید تراکنش از سمت درگاه انجام نشد.",
-        "detail": verify_res.get("error", "")
-    }
+        cust_id = order["customer_id"]
+        if not already_paid and cust_id.startswith("tg_"):
+            raw_chat_id = cust_id.replace("tg_", "")
+            if raw_chat_id.isdigit():
+                tg_notice = (
+                    f"پرداخت سفارش #{order['id']} با موفقیت انجام شد!\n"
+                    f"مبلغ پرداختی: {order['total_amount']:,} تومان\n"
+                    f"کد پیگیری بانکی: {ref_id}\n"
+                    "سفارش شما در صف ارسال قرار گرفت."
+                )
+                telegram_bot.send_telegram_message(int(raw_chat_id), tg_notice)
+
+        page = build_receipt_html(
+            "پرداخت موفق",
+            "پرداخت شما با موفقیت تایید شد و موجودی انبار به‌روزرسانی گردید.",
+            order_id=str(order["id"]),
+            ref_id=ref_id,
+            is_success=True
+        )
+        return HTMLResponse(content=page, status_code=200)
+
+    page = build_receipt_html(
+        "خطا در تایید پرداخت",
+        "تایید تراکنش از سمت درگاه زرین‌پال انجام نشد.",
+        order_id=str(order["id"]),
+        is_success=False
+    )
+    return HTMLResponse(content=page, status_code=200)
 
 
 if __name__ == "__main__":
