@@ -13,6 +13,8 @@ else:
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin1234")
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "")
 
@@ -35,6 +37,12 @@ if clean_db_name == "":
     clean_db_name = "chat2cart.db"
 
 DB_FILE = clean_db_name
+
+
+def get_live_admin_password():
+    load_dotenv(override=True)
+    pwd = os.getenv("ADMIN_PASSWORD", "admin1234")
+    return pwd.strip()
 
 
 def get_live_openai_key():
