@@ -1,7 +1,6 @@
 import os
 from dotenv import load_dotenv
 
-# بارگذاری متغیرها از فایل .env
 load_dotenv()
 
 APP_ENV = os.getenv("APP_ENV", "development")
@@ -12,9 +11,21 @@ if raw_port.isdigit():
 else:
     APP_PORT = 8000
 
+BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+
 ZARINPAL_MERCHANT_ID = os.getenv("ZARINPAL_MERCHANT_ID", "")
+
+raw_sandbox = os.getenv("ZARINPAL_SANDBOX", "true").lower()
+if raw_sandbox == "true" or raw_sandbox == "1":
+    ZARINPAL_SANDBOX = True
+else:
+    ZARINPAL_SANDBOX = False
 
 raw_db_url = os.getenv("DATABASE_URL", "sqlite:///./chat2cart.db")
 clean_db_name = raw_db_url.replace("sqlite:///./", "")
@@ -34,7 +45,7 @@ def check_missing_secrets():
     if OPENAI_API_KEY == "" or "your_" in OPENAI_API_KEY:
         missing_list.append("OPENAI_API_KEY")
 
-    if ZARINPAL_MERCHANT_ID == "" or "your_" in ZARINPAL_MERCHANT_ID:
+    if ZARINPAL_MERCHANT_ID == "":
         missing_list.append("ZARINPAL_MERCHANT_ID")
 
     return missing_list
