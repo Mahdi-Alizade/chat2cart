@@ -1,5 +1,5 @@
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Header
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 import uvicorn
 import config
@@ -7,6 +7,7 @@ import database
 import sales_agent
 import zarinpal
 import telegram_bot
+import admin_panel
 
 app = FastAPI(title="Chat2Cart Core API")
 
@@ -14,6 +15,21 @@ app = FastAPI(title="Chat2Cart Core API")
 class ChatMessageRequest(BaseModel):
     customer_id: str
     text: str
+
+
+class AdminLoginRequest(BaseModel):
+    password: str
+
+
+class NewProductRequest(BaseModel):
+    name: str
+    price: int
+    stock: int
+    description: str = ""
+
+
+class UpdateStockRequest(BaseModel):
+    stock: int
 
 
 def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
@@ -97,6 +113,68 @@ def health_check():
     res["env"] = config.APP_ENV
     res["zarinpal_sandbox"] = config.ZARINPAL_SANDBOX
     return res
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def seller_dashboard_page():
+    page_html = admin_panel.render_dashboard_html()
+    return HTMLResponse(content=page_html, status_code=200)
+
+
+@app.post("/admin/login")
+def admin_login(payload: AdminLoginRequest):
+    is_valid = admin_panel.check_admin_password(payload.password)
+    if is_valid:
+        return {"ok": True}
+    return JSONResponse(status_code=401, content={"ok": False, "message": "رمز عبور نامعتبر است"})
+
+
+@app.get("/admin/summary")
+def admin_summary(x_admin_password: str = Header(default="")):
+    if not admin_panel.check_admin_password(x_admin_password):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    summary_data = admin_panel.build_dashboard_summary()
+    summary_data["ok"] = True
+    return summary_data
+
+
+@app.post("/admin/products")
+def admin_create_product(payload: NewProductRequest, x_admin_password: str = Header(default="")):
+    if not admin_panel.check_admin_password(x_admin_password):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    clean_name = payload.name.strip()
+    if clean_name == "" or payload.price <= 0 or payload.stock < 0:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "اطلاعات محصول نامعتبر است"})
+
+    created_id = database.add_product(clean_name, payload.price, payload.stock, payload.description.strip())
+    return {"ok": True, "product_id": created_id}
+
+
+@app.put("/admin/products/{product_id}/stock")
+def admin_update_stock(product_id: int, payload: UpdateStockRequest, x_admin_password: str = Header(default="")):
+    if not admin_panel.check_admin_password(x_admin_password):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    if payload.stock < 0:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "موجودی نمی‌تواند منفی باشد"})
+
+    updated = database.update_product_stock(product_id, payload.stock)
+    if updated:
+        return {"ok": True}
+    return JSONResponse(status_code=404, content={"ok": False, "message": "محصول یافت نشد"})
+
+
+@app.delete("/admin/products/{product_id}")
+def admin_delete_product(product_id: int, x_admin_password: str = Header(default="")):
+    if not admin_panel.check_admin_password(x_admin_password):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    deleted = database.delete_product(product_id)
+    if deleted:
+        return {"ok": True}
+    return JSONResponse(status_code=404, content={"ok": False, "message": "محصول یافت نشد"})
 
 
 @app.get("/products")
