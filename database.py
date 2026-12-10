@@ -251,3 +251,27 @@ def get_all_orders():
         orders_list.append(item)
 
     return orders_list
+
+
+def get_orders_by_customer(customer_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, product_id, quantity, total_amount, status, ref_id FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 10",
+        (customer_id,)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    user_orders = []
+    for r in rows:
+        entry = {}
+        entry["id"] = r[0]
+        entry["product_id"] = r[1]
+        entry["quantity"] = r[2]
+        entry["total_amount"] = r[3]
+        entry["status"] = r[4]
+        entry["ref_id"] = r[5]
+        user_orders.append(entry)
+
+    return user_orders
