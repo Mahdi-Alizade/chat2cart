@@ -37,6 +37,10 @@ def build_dashboard_summary():
         row_obj["total_amount"] = ord_item["total_amount"]
         row_obj["status"] = ord_item["status"]
         row_obj["ref_id"] = ord_item["ref_id"]
+        row_obj["recipient_name"] = ord_item["recipient_name"]
+        row_obj["phone_number"] = ord_item["phone_number"]
+        row_obj["shipping_address"] = ord_item["shipping_address"]
+        row_obj["postal_code"] = ord_item["postal_code"]
         enriched_orders.append(row_obj)
 
     stats = {}
@@ -92,7 +96,7 @@ def render_dashboard_html():
             color: #0f172a;
         }
         .container {
-            max-width: 1120px;
+            max-width: 1240px;
             margin: 0 auto;
             padding: 24px 16px;
         }
@@ -204,10 +208,12 @@ def render_dashboard_html():
             text-align: right;
             padding: 12px 10px;
             border-bottom: 1px solid #e2e8f0;
+            vertical-align: top;
         }
         th {
             background-color: #f8fafc;
             color: #475569;
+            white-space: nowrap;
         }
         .badge {
             display: inline-block;
@@ -215,6 +221,7 @@ def render_dashboard_html():
             border-radius: 16px;
             font-size: 12px;
             font-weight: bold;
+            white-space: nowrap;
         }
         .badge-paid {
             background-color: #dcfce7;
@@ -232,6 +239,12 @@ def render_dashboard_html():
         .stock-input {
             width: 70px;
             padding: 6px;
+        }
+        .sub-info {
+            display: block;
+            color: #64748b;
+            font-size: 12px;
+            margin-top: 4px;
         }
         .error-text {
             color: #dc2626;
@@ -312,18 +325,18 @@ def render_dashboard_html():
     </div>
 
     <div class="panel">
-        <h2>سفارش‌های مشتریان (تلگرام و وب)</h2>
+        <h2>سفارش‌ها و مشخصات ارسال مشتریان</h2>
         <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
-                        <th>شماره سفارش</th>
-                        <th>شناسه مشتری</th>
-                        <th>محصول</th>
-                        <th>تعداد</th>
+                        <th>شماره</th>
+                        <th>محصول و تعداد</th>
+                        <th>گیرنده و تماس</th>
+                        <th>آدرس ارسال و کد پستی</th>
                         <th>مبلغ کل (تومان)</th>
                         <th>وضعیت پرداخت</th>
-                        <th>کد پیگیری بانکی</th>
+                        <th>کد پیگیری</th>
                     </tr>
                 </thead>
                 <tbody id="ordersTableBody"></tbody>
@@ -434,12 +447,17 @@ def render_dashboard_html():
                 badgeHtml = "<span class='badge badge-paid'>پرداخت شده</span>";
             }
 
+            const recName = o.recipient_name || "-";
+            const recPhone = o.phone_number || "-";
+            const recAddr = o.shipping_address || "-";
+            const recPostal = o.postal_code || "-";
+
             const tr = document.createElement("tr");
             tr.innerHTML =
-                "<td>#" + o.id + "</td>" +
-                "<td>" + o.customer_id + "</td>" +
-                "<td>" + o.product_name + "</td>" +
-                "<td>" + o.quantity + "</td>" +
+                "<td>#" + o.id + "<span class='sub-info'>" + o.customer_id + "</span></td>" +
+                "<td><strong>" + o.product_name + "</strong><span class='sub-info'>تعداد: " + o.quantity + " عدد</span></td>" +
+                "<td><strong>" + recName + "</strong><span class='sub-info'>" + recPhone + "</span></td>" +
+                "<td>" + recAddr + "<span class='sub-info'>کد پستی: " + recPostal + "</span></td>" +
                 "<td>" + Number(o.total_amount).toLocaleString() + "</td>" +
                 "<td>" + badgeHtml + "</td>" +
                 "<td>" + (o.ref_id || "-") + "</td>";
