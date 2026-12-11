@@ -238,11 +238,13 @@ def zarinpal_callback(Authority: str = "", Status: str = ""):
         if not already_paid and cust_id.startswith("tg_"):
             raw_chat_id = cust_id.replace("tg_", "")
             if raw_chat_id.isdigit():
+                rec_name = order["recipient_name"]
                 tg_notice = (
                     f"پرداخت سفارش #{order['id']} با موفقیت انجام شد!\n"
+                    f"گیرنده: {rec_name}\n"
                     f"مبلغ پرداختی: {order['total_amount']:,} تومان\n"
                     f"کد پیگیری بانکی: {ref_id}\n"
-                    "سفارش شما در صف ارسال قرار گرفت."
+                    "سفارش شما در صف ارسال پستی قرار گرفت."
                 )
                 telegram_bot.send_telegram_message(int(raw_chat_id), tg_notice)
 
