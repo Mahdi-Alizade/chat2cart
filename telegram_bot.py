@@ -1,8 +1,10 @@
 import time
+import threading
 import requests
 import config
 import database
 import sales_agent
+import cart_reminder
 
 
 def build_proxies_dict():
@@ -165,6 +167,13 @@ def run_bot_polling():
     if token == "" or "your_" in token:
         print("Error: TELEGRAM_BOT_TOKEN is missing in .env file.")
         return
+
+    reminder_thread = threading.Thread(
+        target=cart_reminder.start_reminder_background_loop,
+        args=(30,),
+        daemon=True
+    )
+    reminder_thread.start()
 
     print("Telegram bot started polling...")
     last_update_id = 0
