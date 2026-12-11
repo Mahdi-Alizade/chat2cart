@@ -5,6 +5,58 @@ import database
 import zarinpal
 
 
+def normalize_digits(raw_text):
+    digit_map = {
+        "۰": "0",
+        "۱": "1",
+        "۲": "2",
+        "۳": "3",
+        "۴": "4",
+        "۵": "5",
+        "۶": "6",
+        "۷": "7",
+        "۸": "8",
+        "۹": "9",
+        "٠": "0",
+        "١": "1",
+        "٢": "2",
+        "٣": "3",
+        "٤": "4",
+        "٥": "5",
+        "٦": "6",
+        "٧": "7",
+        "٨": "8",
+        "٩": "9"
+    }
+    converted = raw_text
+    for src_char, dst_char in digit_map.items():
+        converted = converted.replace(src_char, dst_char)
+    return converted
+
+
+def validate_mobile_number(raw_phone):
+    cleaned = normalize_digits(raw_phone)
+    cleaned = cleaned.replace(" ", "").replace("-", "").replace("+", "")
+
+    if cleaned.startswith("989") and len(cleaned) == 12:
+        cleaned = "0" + cleaned[2:]
+
+    if cleaned.isdigit() and cleaned.startswith("09") and len(cleaned) == 11:
+        return cleaned
+
+    return ""
+
+
+def validate_postal_code(raw_postal):
+    cleaned = normalize_digits(raw_postal)
+    cleaned = cleaned.replace(" ", "").replace("-", "")
+
+    if cleaned.isdigit() and len(cleaned) == 10:
+        return cleaned
+
+    return ""
+
+
 def build_catalog_text():
     products = database.get_all_products()
     if len(products) == 0:
@@ -63,21 +115,7 @@ def parse_llm_response(raw_output):
 
 
 def extract_quantity_from_text(text):
-    persian_digits = {
-        "۱": "1",
-        "۲": "2",
-        "۳": "3",
-        "۴": "4",
-        "۵": "5",
-        "۶": "6",
-        "۷": "7",
-        "۸": "8",
-        "۹": "9"
-    }
-    normalized = text
-    for fa_num, en_num in persian_digits.items():
-        normalized = normalized.replace(fa_num, en_num)
-
+    normalized = normalize_digits(text)
     words = normalized.split(" ")
     for w in words:
         clean_w = w.strip()
@@ -119,19 +157,129 @@ def generate_mock_llm_output(user_message):
             "product_id": selected_product["id"],
             "quantity": qty
         })
-        text_part = f"حتما! {qty} عدد {selected_product['name']} برای شما در نظر گرفته شد. در حال صدور فاکتور و لینک پرداخت هستم..."
+        text_part = f"حتما! {qty} عدد {selected_product['name']} برای شما در نظر گرفته شد."
         return f"{text_part}\n###ORDER_JSON### {order_json}"
 
     info_text = (
         f"سلام! محصول {selected_product['name']} با مشخصات ({selected_product['description']}) موجود است. "
         f"قیمت هر عدد {selected_product['price']:,} تومان و موجودی انبار {selected_product['stock']} عدد می‌باشد. "
-        "اگر قصد خرید دارید تعداد را بفرمایید تا لینک پرداخت برایتان ارسال شود."
+        "اگر قصد خرید دارید تعداد را بفرمایید تا فرآیند ثبت سفارش شروع شود."
     )
     return f'{info_text}\n###ORDER_JSON### {{"ready_to_buy": false}}'
 
 
+def finalize_order_and_payment(customer_id, product_id, qty, recipient_name, phone_number, shipping_address, postal_code):
+    product = database.get_product_by_id(product_id)
+    if product is None:
+        return "متاسفانه محصول انتخابی دیگر در سیستم موجود نیست."
+
+    if product["stock"] < qty:
+        return f"متاسفانه موجودی فعلی {product['name']} به {product['stock']} عدد کاهش یافته و امکان ثبت {qty} عدد وجود ندارد."
+
+    total_price = product["price"] * qty
+    order_id = database.create_order(
+        customer_id=customer_id,
+        product_id=product_id,
+        quantity=qty,
+        total_amount=total_price,
+        recipient_name=recipient_name,
+        phone_number=phone_number,
+        shipping_address=shipping_address,
+        postal_code=postal_code
+    )
+
+    callback = f"{config.BASE_URL}/payment/callback"
+    desc = f"سفارش شماره {order_id} - {product['name']} ({qty} عدد) - {recipient_name}"
+
+    payment_res = zarinpal.create_payment_link(total_price, desc, callback)
+    if payment_res.get("ok") is True:
+        auth_code = payment_res.get("authority", "")
+        pay_link = payment_res.get("payment_url", "")
+        database.set_order_authority(order_id, auth_code)
+
+        invoice_msg = (
+            f"سفارش شما با موفقیت ثبت شد (شماره سفارش: #{order_id})\n\n"
+            f"محصول: {product['name']} ({qty} عدد)\n"
+            f"گیرنده: {recipient_name}\n"
+            f"شماره تماس: {phone_number}\n"
+            f"آدرس ارسال: {shipping_address}\n"
+            f"کد پستی: {postal_code}\n"
+            f"مبلغ قابل پرداخت: {total_price:,} تومان\n\n"
+            f"لینک پرداخت آنلاین:\n{pay_link}"
+        )
+        return invoice_msg
+
+    err_detail = payment_res.get("error", "")
+    return f"سفارش #{order_id} ثبت شد اما در ساخت لینک درگاه خطا رخ داد: {err_detail}"
+
+
+def handle_active_checkout(customer_id, user_message, session_data):
+    clean_input = user_message.strip()
+
+    if clean_input == "لغو" or clean_input == "انصراف" or clean_input == "/cancel":
+        database.clear_checkout_session(customer_id)
+        return "فرآیند ثبت سفارش لغو شد. هر زمان سوالی داشتید یا قصد خرید مجدد داشتید در خدمتم."
+
+    current_step = session_data["step"]
+
+    if current_step == "ask_name":
+        if len(clean_input) < 3:
+            return "نام وارد شده خیلی کوتاه است. لطفا نام و نام خانوادگی کامل گیرنده را بنویسید:"
+
+        database.update_checkout_step(customer_id, "ask_phone", "recipient_name", clean_input)
+        return "سپاسگزارم.\nمرحله ۲ از ۴: لطفا **شماره موبایل** گیرنده را وارد کنید (مثلا 09123456789):"
+
+    if current_step == "ask_phone":
+        valid_phone = validate_mobile_number(clean_input)
+        if valid_phone == "":
+            return "شماره موبایل معتبر نیست. لطفا یک شماره ۱۱ رقمی که با 09 شروع می‌شود وارد کنید:"
+
+        database.update_checkout_step(customer_id, "ask_address", "phone_number", valid_phone)
+        return "ثبت شد.\nمرحله ۳ از ۴: لطفا **استان، شهر و آدرس کامل پستی** را بنویسید:"
+
+    if current_step == "ask_address":
+        if len(clean_input) < 8:
+            return "آدرس وارد شده ناقص است. لطفا استان، شهر، خیابان و پلاک را کامل‌تر بنویسید:"
+
+        database.update_checkout_step(customer_id, "ask_postal", "shipping_address", clean_input)
+        return "مرحله آخر (۴ از ۴): لطفا **کد پستی ۱۰ رقمی** را بدون خط تیره وارد کنید:"
+
+    if current_step == "ask_postal":
+        valid_postal = validate_postal_code(clean_input)
+        if valid_postal == "":
+            return "کد پستی باید دقیقاً ۱۰ رقم عددی باشد. لطفا کد پستی را مجددا وارد کنید:"
+
+        prod_id = session_data["product_id"]
+        qty = session_data["quantity"]
+        rec_name = session_data["recipient_name"]
+        rec_phone = session_data["phone_number"]
+        rec_address = session_data["shipping_address"]
+
+        database.clear_checkout_session(customer_id)
+
+        final_invoice = finalize_order_and_payment(
+            customer_id=customer_id,
+            product_id=prod_id,
+            qty=qty,
+            recipient_name=rec_name,
+            phone_number=rec_phone,
+            shipping_address=rec_address,
+            postal_code=valid_postal
+        )
+        return final_invoice
+
+    database.clear_checkout_session(customer_id)
+    return "خطایی در مراحل ثبت سفارش رخ داد. لطفا دوباره سفارش خود را اعلام کنید."
+
+
 def process_customer_message(customer_id, user_message):
     database.save_chat_message(customer_id, "user", user_message)
+
+    active_session = database.get_checkout_session(customer_id)
+    if active_session is not None:
+        step_reply = handle_active_checkout(customer_id, user_message, active_session)
+        database.save_chat_message(customer_id, "assistant", step_reply)
+        return step_reply
 
     api_key = config.get_live_openai_key()
     if api_key == "" or "your_" in api_key:
@@ -187,27 +335,12 @@ def process_customer_message(customer_id, user_message):
         elif product["stock"] < qty:
             final_reply = final_reply + f"\n\nمتاسفانه موجودی فعلی {product['name']} فقط {product['stock']} عدد است."
         else:
-            total_price = product["price"] * qty
-            order_id = database.create_order(customer_id, prod_id, qty, total_price)
-
-            callback = f"{config.BASE_URL}/payment/callback"
-            desc = f"سفارش شماره {order_id} - {product['name']} ({qty} عدد)"
-
-            payment_res = zarinpal.create_payment_link(total_price, desc, callback)
-            if payment_res.get("ok") is True:
-                auth_code = payment_res.get("authority", "")
-                pay_link = payment_res.get("payment_url", "")
-                database.set_order_authority(order_id, auth_code)
-
-                final_reply = (
-                    final_reply
-                    + f"\n\nسفارش شما ثبت شد (شماره سفارش: {order_id})"
-                    + f"\nمبلغ قابل پرداخت: {total_price:,} تومان"
-                    + f"\nلینک پرداخت آنلاین:\n{pay_link}"
-                )
-            else:
-                err_detail = payment_res.get("error", "")
-                final_reply = final_reply + f"\n\nسفارش ثبت شد اما در ساخت لینک درگاه خطا رخ داد: {err_detail}"
+            database.start_checkout_session(customer_id, prod_id, qty)
+            final_reply = (
+                final_reply
+                + "\n\nبرای تکمیل سفارش و صدور لینک پرداخت، لطفا اطلاعات ارسال را وارد کنید (برای انصراف عبارت «لغو» را بفرستید)."
+                + "\nمرحله ۱ از ۴: لطفا **نام و نام خانوادگی گیرنده** را بنویسید:"
+            )
 
     database.save_chat_message(customer_id, "assistant", final_reply)
     return final_reply
