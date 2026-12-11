@@ -1,4 +1,5 @@
 import sqlite3
+import datetime
 import config
 
 
@@ -34,7 +35,9 @@ def init_db():
             recipient_name TEXT,
             phone_number TEXT,
             shipping_address TEXT,
-            postal_code TEXT
+            postal_code TEXT,
+            created_at TEXT,
+            reminder_sent INTEGER DEFAULT 0
         )
     """)
 
@@ -43,13 +46,24 @@ def init_db():
         "ALTER TABLE orders ADD COLUMN recipient_name TEXT",
         "ALTER TABLE orders ADD COLUMN phone_number TEXT",
         "ALTER TABLE orders ADD COLUMN shipping_address TEXT",
-        "ALTER TABLE orders ADD COLUMN postal_code TEXT"
+        "ALTER TABLE orders ADD COLUMN postal_code TEXT",
+        "ALTER TABLE orders ADD COLUMN created_at TEXT",
+        "ALTER TABLE orders ADD COLUMN reminder_sent INTEGER DEFAULT 0"
     ]
     for alter_sql in extra_columns:
         try:
             cursor.execute(alter_sql)
         except sqlite3.OperationalError:
             pass
+
+    now_utc_str = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute(
+        "UPDATE orders SET created_at = ? WHERE created_at IS NULL OR created_at = ''",
+        (now_utc_str,)
+    )
+    cursor.execute(
+        "UPDATE orders SET reminder_sent = 0 WHERE reminder_sent IS NULL"
+    )
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS chat_logs (
@@ -287,9 +301,10 @@ def clear_checkout_session(customer_id):
 def create_order(customer_id, product_id, quantity, total_amount, recipient_name="", phone_number="", shipping_address="", postal_code=""):
     conn = get_connection()
     cursor = conn.cursor()
+    created_time = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     cursor.execute(
-        "INSERT INTO orders (customer_id, product_id, quantity, total_amount, status, recipient_name, phone_number, shipping_address, postal_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, product_id, quantity, total_amount, "pending", recipient_name, phone_number, shipping_address, postal_code)
+        "INSERT INTO orders (customer_id, product_id, quantity, total_amount, status, recipient_name, phone_number, shipping_address, postal_code, created_at, reminder_sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (customer_id, product_id, quantity, total_amount, "pending", recipient_name, phone_number, shipping_address, postal_code, created_time, 0)
     )
     new_order_id = cursor.lastrowid
     conn.commit()
@@ -374,11 +389,59 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
     return True
 
 
+def get_abandoned_orders(minutes_limit):
+    cutoff_dt = datetime.datetime.utcnow() - datetime.timedelta(minutes=minutes_limit)
+    cutoff_str = cutoff_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, customer_id, product_id, quantity, total_amount, authority, recipient_name
+        FROM orders
+        WHERE status = 'pending'
+          AND (reminder_sent IS NULL OR reminder_sent = 0)
+          AND authority IS NOT NULL
+          AND authority != ''
+          AND created_at IS NOT NULL
+          AND created_at <= ?
+        """,
+        (cutoff_str,)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    abandoned_list = []
+    for r in rows:
+        item = {}
+        item["id"] = r[0]
+        item["customer_id"] = r[1]
+        item["product_id"] = r[2]
+        item["quantity"] = r[3]
+        item["total_amount"] = r[4]
+        item["authority"] = r[5]
+        item["recipient_name"] = r[6] or ""
+        abandoned_list.append(item)
+
+    return abandoned_list
+
+
+def mark_order_reminder_sent(order_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE orders SET reminder_sent = 1 WHERE id = ?",
+        (order_id,)
+    )
+    conn.commit()
+    conn.close()
+
+
 def get_all_orders():
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id, recipient_name, phone_number, shipping_address, postal_code FROM orders ORDER BY id DESC"
+        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id, recipient_name, phone_number, shipping_address, postal_code, created_at, reminder_sent FROM orders ORDER BY id DESC"
     )
     rows = cursor.fetchall()
     conn.close()
@@ -398,6 +461,8 @@ def get_all_orders():
         item["phone_number"] = r[9] or ""
         item["shipping_address"] = r[10] or ""
         item["postal_code"] = r[11] or ""
+        item["created_at"] = r[12] or ""
+        item["reminder_sent"] = r[13] or 0
         orders_list.append(item)
 
     return orders_list
