@@ -30,14 +30,26 @@ def init_db():
             total_amount INTEGER NOT NULL,
             status TEXT NOT NULL,
             authority TEXT,
-            ref_id TEXT
+            ref_id TEXT,
+            recipient_name TEXT,
+            phone_number TEXT,
+            shipping_address TEXT,
+            postal_code TEXT
         )
     """)
 
-    try:
-        cursor.execute("ALTER TABLE orders ADD COLUMN ref_id TEXT")
-    except sqlite3.OperationalError:
-        pass
+    extra_columns = [
+        "ALTER TABLE orders ADD COLUMN ref_id TEXT",
+        "ALTER TABLE orders ADD COLUMN recipient_name TEXT",
+        "ALTER TABLE orders ADD COLUMN phone_number TEXT",
+        "ALTER TABLE orders ADD COLUMN shipping_address TEXT",
+        "ALTER TABLE orders ADD COLUMN postal_code TEXT"
+    ]
+    for alter_sql in extra_columns:
+        try:
+            cursor.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS chat_logs (
@@ -45,6 +57,19 @@ def init_db():
             customer_id TEXT NOT NULL,
             role TEXT NOT NULL,
             message_text TEXT NOT NULL
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS checkout_sessions (
+            customer_id TEXT PRIMARY KEY,
+            product_id INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            step TEXT NOT NULL,
+            recipient_name TEXT,
+            phone_number TEXT,
+            shipping_address TEXT,
+            postal_code TEXT
         )
     """)
 
@@ -185,12 +210,86 @@ def get_recent_chat_history(customer_id, limit=8):
     return history
 
 
-def create_order(customer_id, product_id, quantity, total_amount):
+def get_checkout_session(customer_id):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO orders (customer_id, product_id, quantity, total_amount, status) VALUES (?, ?, ?, ?, ?)",
-        (customer_id, product_id, quantity, total_amount, "pending")
+        "SELECT customer_id, product_id, quantity, step, recipient_name, phone_number, shipping_address, postal_code FROM checkout_sessions WHERE customer_id = ?",
+        (customer_id,)
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    session_obj = {}
+    session_obj["customer_id"] = row[0]
+    session_obj["product_id"] = row[1]
+    session_obj["quantity"] = row[2]
+    session_obj["step"] = row[3]
+    session_obj["recipient_name"] = row[4] or ""
+    session_obj["phone_number"] = row[5] or ""
+    session_obj["shipping_address"] = row[6] or ""
+    session_obj["postal_code"] = row[7] or ""
+    return session_obj
+
+
+def start_checkout_session(customer_id, product_id, quantity):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM checkout_sessions WHERE customer_id = ?", (customer_id,))
+    cursor.execute(
+        "INSERT INTO checkout_sessions (customer_id, product_id, quantity, step, recipient_name, phone_number, shipping_address, postal_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (customer_id, product_id, quantity, "ask_name", "", "", "", "")
+    )
+    conn.commit()
+    conn.close()
+
+
+def update_checkout_step(customer_id, next_step, field_name, field_value):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    if field_name == "recipient_name":
+        cursor.execute(
+            "UPDATE checkout_sessions SET recipient_name = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "phone_number":
+        cursor.execute(
+            "UPDATE checkout_sessions SET phone_number = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "shipping_address":
+        cursor.execute(
+            "UPDATE checkout_sessions SET shipping_address = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "postal_code":
+        cursor.execute(
+            "UPDATE checkout_sessions SET postal_code = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+
+    conn.commit()
+    conn.close()
+
+
+def clear_checkout_session(customer_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM checkout_sessions WHERE customer_id = ?", (customer_id,))
+    conn.commit()
+    conn.close()
+
+
+def create_order(customer_id, product_id, quantity, total_amount, recipient_name="", phone_number="", shipping_address="", postal_code=""):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO orders (customer_id, product_id, quantity, total_amount, status, recipient_name, phone_number, shipping_address, postal_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (customer_id, product_id, quantity, total_amount, "pending", recipient_name, phone_number, shipping_address, postal_code)
     )
     new_order_id = cursor.lastrowid
     conn.commit()
@@ -213,7 +312,7 @@ def get_order_by_authority(authority):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id FROM orders WHERE authority = ?",
+        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id, recipient_name, phone_number, shipping_address, postal_code FROM orders WHERE authority = ?",
         (authority,)
     )
     row = cursor.fetchone()
@@ -231,6 +330,10 @@ def get_order_by_authority(authority):
     order_data["status"] = row[5]
     order_data["authority"] = row[6]
     order_data["ref_id"] = row[7]
+    order_data["recipient_name"] = row[8] or ""
+    order_data["phone_number"] = row[9] or ""
+    order_data["shipping_address"] = row[10] or ""
+    order_data["postal_code"] = row[11] or ""
     return order_data
 
 
@@ -275,7 +378,7 @@ def get_all_orders():
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id FROM orders ORDER BY id DESC"
+        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id, recipient_name, phone_number, shipping_address, postal_code FROM orders ORDER BY id DESC"
     )
     rows = cursor.fetchall()
     conn.close()
@@ -291,6 +394,10 @@ def get_all_orders():
         item["status"] = r[5]
         item["authority"] = r[6]
         item["ref_id"] = r[7]
+        item["recipient_name"] = r[8] or ""
+        item["phone_number"] = r[9] or ""
+        item["shipping_address"] = r[10] or ""
+        item["postal_code"] = r[11] or ""
         orders_list.append(item)
 
     return orders_list
@@ -300,7 +407,7 @@ def get_orders_by_customer(customer_id):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, product_id, quantity, total_amount, status, ref_id FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 10",
+        "SELECT id, product_id, quantity, total_amount, status, ref_id, recipient_name, shipping_address FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 10",
         (customer_id,)
     )
     rows = cursor.fetchall()
@@ -315,6 +422,8 @@ def get_orders_by_customer(customer_id):
         entry["total_amount"] = r[3]
         entry["status"] = r[4]
         entry["ref_id"] = r[5]
+        entry["recipient_name"] = r[6] or ""
+        entry["shipping_address"] = r[7] or ""
         user_orders.append(entry)
 
     return user_orders
