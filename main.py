@@ -8,6 +8,7 @@ import sales_agent
 import zarinpal
 import telegram_bot
 import admin_panel
+import cart_reminder
 
 app = FastAPI(title="Chat2Cart Core API")
 
@@ -137,6 +138,15 @@ def admin_summary(x_admin_password: str = Header(default="")):
     summary_data = admin_panel.build_dashboard_summary()
     summary_data["ok"] = True
     return summary_data
+
+
+@app.post("/admin/run-reminders")
+def admin_run_reminders(x_admin_password: str = Header(default="")):
+    if not admin_panel.check_admin_password(x_admin_password):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    sent_count = cart_reminder.check_and_send_abandoned_reminders()
+    return {"ok": True, "sent_count": sent_count}
 
 
 @app.post("/admin/products")
