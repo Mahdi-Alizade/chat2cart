@@ -15,6 +15,12 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin1234")
 
+raw_abandoned = os.getenv("ABANDONED_CART_MINUTES", "30")
+if raw_abandoned.isdigit():
+    ABANDONED_CART_MINUTES = int(raw_abandoned)
+else:
+    ABANDONED_CART_MINUTES = 30
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "")
 
@@ -43,6 +49,24 @@ def get_live_admin_password():
     load_dotenv(override=True)
     pwd = os.getenv("ADMIN_PASSWORD", "admin1234")
     return pwd.strip()
+
+
+def get_live_abandoned_cart_minutes():
+    load_dotenv(override=True)
+    raw_val = os.getenv("ABANDONED_CART_MINUTES", "30").strip()
+    if raw_val.isdigit():
+        num_val = int(raw_val)
+        if num_val > 0:
+            return num_val
+    return 30
+
+
+def get_live_zarinpal_sandbox():
+    load_dotenv(override=True)
+    val = os.getenv("ZARINPAL_SANDBOX", "true").strip().lower()
+    if val == "true" or val == "1":
+        return True
+    return False
 
 
 def get_live_openai_key():
