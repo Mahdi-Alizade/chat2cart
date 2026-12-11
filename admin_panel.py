@@ -41,6 +41,7 @@ def build_dashboard_summary():
         row_obj["phone_number"] = ord_item["phone_number"]
         row_obj["shipping_address"] = ord_item["shipping_address"]
         row_obj["postal_code"] = ord_item["postal_code"]
+        row_obj["reminder_sent"] = ord_item["reminder_sent"]
         enriched_orders.append(row_obj)
 
     stats = {}
@@ -104,6 +105,8 @@ def render_dashboard_html():
             display: flex;
             justify-content: space-between;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
             background: #ffffff;
             padding: 16px 24px;
             border-radius: 12px;
@@ -179,6 +182,10 @@ def render_dashboard_html():
         }
         .btn-primary:hover {
             background-color: #1d4ed8;
+        }
+        .btn-warning {
+            background-color: #d97706;
+            color: #ffffff;
         }
         .btn-success {
             background-color: #16a34a;
@@ -268,7 +275,8 @@ def render_dashboard_html():
 <div id="dashboardBox" class="container" style="display: none;">
     <div class="topbar">
         <h1>داشبورد مدیریت فروشگاه هوشمند</h1>
-        <div style="display: flex; gap: 8px;">
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="btn-warning" onclick="triggerAbandonedReminders()">ارسال یادآوری سبدهای رهاشده</button>
             <button class="btn-secondary" onclick="loadDashboardData()">به‌روزرسانی اطلاعات</button>
             <button class="btn-danger" onclick="logoutAdmin()">خروج</button>
         </div>
@@ -387,6 +395,20 @@ def render_dashboard_html():
         document.getElementById("loginBox").style.display = "flex";
     }
 
+    async function triggerAbandonedReminders() {
+        const pwd = getSavedPassword();
+        const response = await fetch("/admin/run-reminders", {
+            method: "POST",
+            headers: { "X-Admin-Password": pwd }
+        });
+
+        if (response.ok) {
+            const resData = await response.json();
+            alert("تعداد پیام یادآوری ارسال‌شده: " + resData.sent_count);
+            loadDashboardData();
+        }
+    }
+
     async function loadDashboardData() {
         const pwd = getSavedPassword();
         if (pwd === "") {
@@ -445,6 +467,8 @@ def render_dashboard_html():
             let badgeHtml = "<span class='badge badge-pending'>در انتظار پرداخت</span>";
             if (o.status === "paid") {
                 badgeHtml = "<span class='badge badge-paid'>پرداخت شده</span>";
+            } else if (o.reminder_sent === 1) {
+                badgeHtml = badgeHtml + "<span class='sub-info'>یادآوری تلگرام ارسال شد</span>";
             }
 
             const recName = o.recipient_name || "-";
