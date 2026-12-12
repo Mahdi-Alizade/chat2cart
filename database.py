@@ -8,6 +8,22 @@ def get_connection():
     return conn
 
 
+def parse_comma_list(raw_text):
+    if raw_text is None:
+        return []
+
+    normalized = str(raw_text).replace("،", ",")
+    parts = normalized.split(",")
+    result_list = []
+
+    for part in parts:
+        clean_item = part.strip()
+        if clean_item != "":
+            result_list.append(clean_item)
+
+    return result_list
+
+
 def init_db():
     conn = get_connection()
     cursor = conn.cursor()
@@ -18,9 +34,21 @@ def init_db():
             name TEXT NOT NULL,
             price INTEGER NOT NULL,
             stock INTEGER NOT NULL,
-            description TEXT
+            description TEXT,
+            colors TEXT,
+            sizes TEXT
         )
     """)
+
+    product_migrations = [
+        "ALTER TABLE products ADD COLUMN colors TEXT",
+        "ALTER TABLE products ADD COLUMN sizes TEXT"
+    ]
+    for sql_cmd in product_migrations:
+        try:
+            cursor.execute(sql_cmd)
+        except sqlite3.OperationalError:
+            pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS orders (
@@ -32,8 +60,12 @@ def init_db():
             status TEXT NOT NULL,
             authority TEXT,
             ref_id TEXT,
+            selected_color TEXT,
+            selected_size TEXT,
             recipient_name TEXT,
             phone_number TEXT,
+            province TEXT,
+            city TEXT,
             shipping_address TEXT,
             postal_code TEXT,
             created_at TEXT,
@@ -41,16 +73,20 @@ def init_db():
         )
     """)
 
-    extra_columns = [
+    order_migrations = [
         "ALTER TABLE orders ADD COLUMN ref_id TEXT",
+        "ALTER TABLE orders ADD COLUMN selected_color TEXT",
+        "ALTER TABLE orders ADD COLUMN selected_size TEXT",
         "ALTER TABLE orders ADD COLUMN recipient_name TEXT",
         "ALTER TABLE orders ADD COLUMN phone_number TEXT",
+        "ALTER TABLE orders ADD COLUMN province TEXT",
+        "ALTER TABLE orders ADD COLUMN city TEXT",
         "ALTER TABLE orders ADD COLUMN shipping_address TEXT",
         "ALTER TABLE orders ADD COLUMN postal_code TEXT",
         "ALTER TABLE orders ADD COLUMN created_at TEXT",
         "ALTER TABLE orders ADD COLUMN reminder_sent INTEGER DEFAULT 0"
     ]
-    for alter_sql in extra_columns:
+    for alter_sql in order_migrations:
         try:
             cursor.execute(alter_sql)
         except sqlite3.OperationalError:
@@ -80,12 +116,28 @@ def init_db():
             product_id INTEGER NOT NULL,
             quantity INTEGER NOT NULL,
             step TEXT NOT NULL,
+            selected_color TEXT,
+            selected_size TEXT,
             recipient_name TEXT,
             phone_number TEXT,
+            province TEXT,
+            city TEXT,
             shipping_address TEXT,
             postal_code TEXT
         )
     """)
+
+    session_migrations = [
+        "ALTER TABLE checkout_sessions ADD COLUMN selected_color TEXT",
+        "ALTER TABLE checkout_sessions ADD COLUMN selected_size TEXT",
+        "ALTER TABLE checkout_sessions ADD COLUMN province TEXT",
+        "ALTER TABLE checkout_sessions ADD COLUMN city TEXT"
+    ]
+    for sess_sql in session_migrations:
+        try:
+            cursor.execute(sess_sql)
+        except sqlite3.OperationalError:
+            pass
 
     cursor.execute("SELECT COUNT(*) FROM products")
     row = cursor.fetchone()
@@ -95,14 +147,21 @@ def init_db():
 
     if total_products == 0:
         sample_items = [
-            ("تی‌شرت نخی مشکی", 480000, 15, "جنس نخ پنبه سوپر، سایزبندی L و XL"),
-            ("هودی دورس طوسی", 950000, 8, "داخل کرک گرم، مناسب پاییز و زمستان")
+            ("تی‌شرت نخی مشکی", 480000, 15, "جنس نخ پنبه سوپر", "مشکی, سفید", "M, L, XL"),
+            ("هودی دورس طوسی", 950000, 8, "داخل کرک گرم، مناسب پاییز و زمستان", "طوسی, سرمه‌ای, مشکی", "L, XL, 2XL")
         ]
         for item in sample_items:
             cursor.execute(
-                "INSERT INTO products (name, price, stock, description) VALUES (?, ?, ?, ?)",
-                (item[0], item[1], item[2], item[3])
+                "INSERT INTO products (name, price, stock, description, colors, sizes) VALUES (?, ?, ?, ?, ?, ?)",
+                (item[0], item[1], item[2], item[3], item[4], item[5])
             )
+    else:
+        cursor.execute(
+            "UPDATE products SET colors = 'مشکی, سفید', sizes = 'M, L, XL' WHERE name LIKE '%تی‌شرت%' AND (colors IS NULL OR colors = '')"
+        )
+        cursor.execute(
+            "UPDATE products SET colors = 'طوسی, سرمه‌ای, مشکی', sizes = 'L, XL, 2XL' WHERE name LIKE '%هودی%' AND (colors IS NULL OR colors = '')"
+        )
 
     conn.commit()
     conn.close()
@@ -111,18 +170,25 @@ def init_db():
 def get_all_products():
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, name, price, stock, description FROM products ORDER BY id DESC")
+    cursor.execute("SELECT id, name, price, stock, description, colors, sizes FROM products ORDER BY id DESC")
     rows = cursor.fetchall()
     conn.close()
 
     products_list = []
     for r in rows:
+        raw_colors = r[5] or ""
+        raw_sizes = r[6] or ""
+
         item_dict = {}
         item_dict["id"] = r[0]
         item_dict["name"] = r[1]
         item_dict["price"] = r[2]
         item_dict["stock"] = r[3]
-        item_dict["description"] = r[4]
+        item_dict["description"] = r[4] or ""
+        item_dict["colors"] = raw_colors
+        item_dict["sizes"] = raw_sizes
+        item_dict["color_list"] = parse_comma_list(raw_colors)
+        item_dict["size_list"] = parse_comma_list(raw_sizes)
         products_list.append(item_dict)
 
     return products_list
@@ -132,7 +198,7 @@ def get_product_by_id(product_id):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, name, price, stock, description FROM products WHERE id = ?",
+        "SELECT id, name, price, stock, description, colors, sizes FROM products WHERE id = ?",
         (product_id,)
     )
     row = cursor.fetchone()
@@ -141,21 +207,28 @@ def get_product_by_id(product_id):
     if row is None:
         return None
 
+    raw_colors = row[5] or ""
+    raw_sizes = row[6] or ""
+
     prod = {}
     prod["id"] = row[0]
     prod["name"] = row[1]
     prod["price"] = row[2]
     prod["stock"] = row[3]
-    prod["description"] = row[4]
+    prod["description"] = row[4] or ""
+    prod["colors"] = raw_colors
+    prod["sizes"] = raw_sizes
+    prod["color_list"] = parse_comma_list(raw_colors)
+    prod["size_list"] = parse_comma_list(raw_sizes)
     return prod
 
 
-def add_product(name, price, stock, description):
+def add_product(name, price, stock, description, colors="", sizes=""):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO products (name, price, stock, description) VALUES (?, ?, ?, ?)",
-        (name, price, stock, description)
+        "INSERT INTO products (name, price, stock, description, colors, sizes) VALUES (?, ?, ?, ?, ?, ?)",
+        (name, price, stock, description, colors, sizes)
     )
     new_id = cursor.lastrowid
     conn.commit()
@@ -228,7 +301,12 @@ def get_checkout_session(customer_id):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT customer_id, product_id, quantity, step, recipient_name, phone_number, shipping_address, postal_code FROM checkout_sessions WHERE customer_id = ?",
+        """
+        SELECT customer_id, product_id, quantity, step, selected_color, selected_size,
+               recipient_name, phone_number, province, city, shipping_address, postal_code
+        FROM checkout_sessions
+        WHERE customer_id = ?
+        """,
         (customer_id,)
     )
     row = cursor.fetchone()
@@ -242,20 +320,29 @@ def get_checkout_session(customer_id):
     session_obj["product_id"] = row[1]
     session_obj["quantity"] = row[2]
     session_obj["step"] = row[3]
-    session_obj["recipient_name"] = row[4] or ""
-    session_obj["phone_number"] = row[5] or ""
-    session_obj["shipping_address"] = row[6] or ""
-    session_obj["postal_code"] = row[7] or ""
+    session_obj["selected_color"] = row[4] or ""
+    session_obj["selected_size"] = row[5] or ""
+    session_obj["recipient_name"] = row[6] or ""
+    session_obj["phone_number"] = row[7] or ""
+    session_obj["province"] = row[8] or ""
+    session_obj["city"] = row[9] or ""
+    session_obj["shipping_address"] = row[10] or ""
+    session_obj["postal_code"] = row[11] or ""
     return session_obj
 
 
-def start_checkout_session(customer_id, product_id, quantity):
+def start_checkout_session(customer_id, product_id, quantity=1, initial_step="ask_color"):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM checkout_sessions WHERE customer_id = ?", (customer_id,))
     cursor.execute(
-        "INSERT INTO checkout_sessions (customer_id, product_id, quantity, step, recipient_name, phone_number, shipping_address, postal_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, product_id, quantity, "ask_name", "", "", "", "")
+        """
+        INSERT INTO checkout_sessions (
+            customer_id, product_id, quantity, step, selected_color, selected_size,
+            recipient_name, phone_number, province, city, shipping_address, postal_code
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (customer_id, product_id, quantity, initial_step, "", "", "", "", "", "", "", "")
     )
     conn.commit()
     conn.close()
@@ -265,7 +352,22 @@ def update_checkout_step(customer_id, next_step, field_name, field_value):
     conn = get_connection()
     cursor = conn.cursor()
 
-    if field_name == "recipient_name":
+    if field_name == "selected_color":
+        cursor.execute(
+            "UPDATE checkout_sessions SET selected_color = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "selected_size":
+        cursor.execute(
+            "UPDATE checkout_sessions SET selected_size = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "quantity":
+        cursor.execute(
+            "UPDATE checkout_sessions SET quantity = ?, step = ? WHERE customer_id = ?",
+            (int(field_value), next_step, customer_id)
+        )
+    elif field_name == "recipient_name":
         cursor.execute(
             "UPDATE checkout_sessions SET recipient_name = ?, step = ? WHERE customer_id = ?",
             (field_value, next_step, customer_id)
@@ -273,6 +375,16 @@ def update_checkout_step(customer_id, next_step, field_name, field_value):
     elif field_name == "phone_number":
         cursor.execute(
             "UPDATE checkout_sessions SET phone_number = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "province":
+        cursor.execute(
+            "UPDATE checkout_sessions SET province = ?, step = ? WHERE customer_id = ?",
+            (field_value, next_step, customer_id)
+        )
+    elif field_name == "city":
+        cursor.execute(
+            "UPDATE checkout_sessions SET city = ?, step = ? WHERE customer_id = ?",
             (field_value, next_step, customer_id)
         )
     elif field_name == "shipping_address":
@@ -298,13 +410,48 @@ def clear_checkout_session(customer_id):
     conn.close()
 
 
-def create_order(customer_id, product_id, quantity, total_amount, recipient_name="", phone_number="", shipping_address="", postal_code=""):
+def create_order(
+    customer_id,
+    product_id,
+    quantity,
+    total_amount,
+    selected_color="",
+    selected_size="",
+    recipient_name="",
+    phone_number="",
+    province="",
+    city="",
+    shipping_address="",
+    postal_code=""
+):
     conn = get_connection()
     cursor = conn.cursor()
     created_time = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     cursor.execute(
-        "INSERT INTO orders (customer_id, product_id, quantity, total_amount, status, recipient_name, phone_number, shipping_address, postal_code, created_at, reminder_sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (customer_id, product_id, quantity, total_amount, "pending", recipient_name, phone_number, shipping_address, postal_code, created_time, 0)
+        """
+        INSERT INTO orders (
+            customer_id, product_id, quantity, total_amount, status,
+            selected_color, selected_size, recipient_name, phone_number,
+            province, city, shipping_address, postal_code, created_at, reminder_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            customer_id,
+            product_id,
+            quantity,
+            total_amount,
+            "pending",
+            selected_color,
+            selected_size,
+            recipient_name,
+            phone_number,
+            province,
+            city,
+            shipping_address,
+            postal_code,
+            created_time,
+            0
+        )
     )
     new_order_id = cursor.lastrowid
     conn.commit()
@@ -327,7 +474,13 @@ def get_order_by_authority(authority):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id, recipient_name, phone_number, shipping_address, postal_code FROM orders WHERE authority = ?",
+        """
+        SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
+               selected_color, selected_size, recipient_name, phone_number, province, city,
+               shipping_address, postal_code
+        FROM orders
+        WHERE authority = ?
+        """,
         (authority,)
     )
     row = cursor.fetchone()
@@ -345,10 +498,14 @@ def get_order_by_authority(authority):
     order_data["status"] = row[5]
     order_data["authority"] = row[6]
     order_data["ref_id"] = row[7]
-    order_data["recipient_name"] = row[8] or ""
-    order_data["phone_number"] = row[9] or ""
-    order_data["shipping_address"] = row[10] or ""
-    order_data["postal_code"] = row[11] or ""
+    order_data["selected_color"] = row[8] or ""
+    order_data["selected_size"] = row[9] or ""
+    order_data["recipient_name"] = row[10] or ""
+    order_data["phone_number"] = row[11] or ""
+    order_data["province"] = row[12] or ""
+    order_data["city"] = row[13] or ""
+    order_data["shipping_address"] = row[14] or ""
+    order_data["postal_code"] = row[15] or ""
     return order_data
 
 
@@ -441,7 +598,13 @@ def get_all_orders():
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id, recipient_name, phone_number, shipping_address, postal_code, created_at, reminder_sent FROM orders ORDER BY id DESC"
+        """
+        SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
+               selected_color, selected_size, recipient_name, phone_number, province, city,
+               shipping_address, postal_code, created_at, reminder_sent
+        FROM orders
+        ORDER BY id DESC
+        """
     )
     rows = cursor.fetchall()
     conn.close()
@@ -457,12 +620,16 @@ def get_all_orders():
         item["status"] = r[5]
         item["authority"] = r[6]
         item["ref_id"] = r[7]
-        item["recipient_name"] = r[8] or ""
-        item["phone_number"] = r[9] or ""
-        item["shipping_address"] = r[10] or ""
-        item["postal_code"] = r[11] or ""
-        item["created_at"] = r[12] or ""
-        item["reminder_sent"] = r[13] or 0
+        item["selected_color"] = r[8] or ""
+        item["selected_size"] = r[9] or ""
+        item["recipient_name"] = r[10] or ""
+        item["phone_number"] = r[11] or ""
+        item["province"] = r[12] or ""
+        item["city"] = r[13] or ""
+        item["shipping_address"] = r[14] or ""
+        item["postal_code"] = r[15] or ""
+        item["created_at"] = r[16] or ""
+        item["reminder_sent"] = r[17] or 0
         orders_list.append(item)
 
     return orders_list
@@ -472,7 +639,14 @@ def get_orders_by_customer(customer_id):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, product_id, quantity, total_amount, status, ref_id, recipient_name, shipping_address FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 10",
+        """
+        SELECT id, product_id, quantity, total_amount, status, ref_id,
+               selected_color, selected_size, recipient_name, province, city, shipping_address
+        FROM orders
+        WHERE customer_id = ?
+        ORDER BY id DESC
+        LIMIT 10
+        """,
         (customer_id,)
     )
     rows = cursor.fetchall()
@@ -487,8 +661,12 @@ def get_orders_by_customer(customer_id):
         entry["total_amount"] = r[3]
         entry["status"] = r[4]
         entry["ref_id"] = r[5]
-        entry["recipient_name"] = r[6] or ""
-        entry["shipping_address"] = r[7] or ""
+        entry["selected_color"] = r[6] or ""
+        entry["selected_size"] = r[7] or ""
+        entry["recipient_name"] = r[8] or ""
+        entry["province"] = r[9] or ""
+        entry["city"] = r[10] or ""
+        entry["shipping_address"] = r[11] or ""
         user_orders.append(entry)
 
     return user_orders
