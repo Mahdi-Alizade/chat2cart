@@ -199,7 +199,7 @@ def finalize_order_and_payment(
         return invoice_msg
 
     err_detail = payment_res.get("error", "")
-    return f"سفارش #{order_id} ثبت شد اما در ساخت لینک درگاه خطا رخ داد: {err_detail}"
+    return f"سفارش #{order_id} ثبت شد اما در ساخت لینک درگاه خطا رخ داد:\n{err_detail}"
 
 
 def handle_active_checkout(customer_id, user_message, session_data):
@@ -233,7 +233,7 @@ def handle_active_checkout(customer_id, user_message, session_data):
         database.update_checkout_step(customer_id, "ask_name", "quantity", qty_val)
         return (
             f"تعداد {qty_val} عدد ثبت شد.\n\n"
-            "مرحله ۵: لطفا **نام و نام خانوادگی** گیرنده را بنویسید:"
+            "مرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
         )
 
     if current_step == "ask_name":
@@ -243,7 +243,7 @@ def handle_active_checkout(customer_id, user_message, session_data):
         database.update_checkout_step(customer_id, "ask_phone", "recipient_name", clean_input)
         return (
             "ثبت شد.\n\n"
-            "مرحله ۶: لطفا **شماره تلفن همراه** گیرنده را وارد کنید (مثلا: 09123456789):"
+            "مرحله ۶: لطفا شماره تلفن همراه گیرنده را وارد کنید (مثلا: 09123456789):"
         )
 
     if current_step == "ask_phone":
@@ -254,7 +254,7 @@ def handle_active_checkout(customer_id, user_message, session_data):
         database.update_checkout_step(customer_id, "ask_province", "phone_number", valid_phone)
         return (
             "ثبت شد.\n\n"
-            "مرحله ۷: لطفا **فقط نام استان** را بنویسید (مثلا: تهران، اردبیل، اصفهان):"
+            "مرحله ۷: لطفا فقط نام استان را بنویسید (مثلا: تهران، اردبیل، اصفهان):"
         )
 
     if current_step == "ask_province":
@@ -264,7 +264,7 @@ def handle_active_checkout(customer_id, user_message, session_data):
         database.update_checkout_step(customer_id, "ask_city", "province", clean_input)
         return (
             "ثبت شد.\n\n"
-            "مرحله ۸: لطفا **فقط نام شهر** را بنویسید (مثلا: اردبیل، کرج، شیراز):"
+            "مرحله ۸: لطفا فقط نام شهر را بنویسید (مثلا: اردبیل، کرج، شیراز):"
         )
 
     if current_step == "ask_city":
@@ -274,7 +274,7 @@ def handle_active_checkout(customer_id, user_message, session_data):
         database.update_checkout_step(customer_id, "ask_address", "city", clean_input)
         return (
             "ثبت شد.\n\n"
-            "مرحله ۹: لطفا **آدرس کامل پستی** (خیابان، کوچه، پلاک و واحد) را بنویسید:"
+            "مرحله ۹: لطفا آدرس کامل پستی (خیابان، کوچه، پلاک و واحد) را بنویسید:"
         )
 
     if current_step == "ask_address":
@@ -284,7 +284,7 @@ def handle_active_checkout(customer_id, user_message, session_data):
         database.update_checkout_step(customer_id, "ask_postal", "shipping_address", clean_input)
         return (
             "ثبت شد.\n\n"
-            "مرحله ۱۰ (آخر): لطفا **کد پستی ۱۰ رقمی** را بدون خط تیره وارد کنید:"
+            "مرحله ۱۰ (آخر): لطفا کد پستی ۱۰ رقمی را بدون خط تیره وارد کنید:"
         )
 
     if current_step == "ask_postal":
