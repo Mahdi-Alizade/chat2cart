@@ -34,11 +34,15 @@ def build_dashboard_summary():
         row_obj["customer_id"] = ord_item["customer_id"]
         row_obj["product_name"] = prod_title
         row_obj["quantity"] = ord_item["quantity"]
+        row_obj["selected_color"] = ord_item["selected_color"]
+        row_obj["selected_size"] = ord_item["selected_size"]
         row_obj["total_amount"] = ord_item["total_amount"]
         row_obj["status"] = ord_item["status"]
         row_obj["ref_id"] = ord_item["ref_id"]
         row_obj["recipient_name"] = ord_item["recipient_name"]
         row_obj["phone_number"] = ord_item["phone_number"]
+        row_obj["province"] = ord_item["province"]
+        row_obj["city"] = ord_item["city"]
         row_obj["shipping_address"] = ord_item["shipping_address"]
         row_obj["postal_code"] = ord_item["postal_code"]
         row_obj["reminder_sent"] = ord_item["reminder_sent"]
@@ -97,7 +101,7 @@ def render_dashboard_html():
             color: #0f172a;
         }
         .container {
-            max-width: 1240px;
+            max-width: 1260px;
             margin: 0 auto;
             padding: 24px 16px;
         }
@@ -155,7 +159,7 @@ def render_dashboard_html():
         }
         .form-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
             gap: 12px;
             margin-bottom: 16px;
         }
@@ -304,17 +308,19 @@ def render_dashboard_html():
     <div class="panel">
         <h2>افزودن محصول جدید به کاتالوگ فروشنده</h2>
         <div class="form-grid">
-            <input type="text" id="prodName" placeholder="نام محصول (مثلا: کفش کتانی سفید)">
+            <input type="text" id="prodName" placeholder="نام محصول (مثلا: کفش کتانی)">
             <input type="number" id="prodPrice" placeholder="قیمت به تومان (مثلا: 1250000)">
             <input type="number" id="prodStock" placeholder="تعداد موجودی (مثلا: 10)">
-            <input type="text" id="prodDesc" placeholder="توضیحات کوتاه (رنگ، سایز، جنس...)">
+            <input type="text" id="prodColors" placeholder="رنگ‌های موجود (با کاما: مشکی, سفید)">
+            <input type="text" id="prodSizes" placeholder="سایزهای موجود (با کاما: M, L, XL)">
+            <input type="text" id="prodDesc" placeholder="توضیحات کوتاه (جنس، مدل...)">
         </div>
         <button class="btn-primary" onclick="createNewProduct()">ثبت محصول در سیستم</button>
         <div id="productMsg" style="margin-top: 10px; font-size: 13px;"></div>
     </div>
 
     <div class="panel">
-        <h2>مدیریت محصولات و موجودی انبار</h2>
+        <h2>مدیریت محصولات، رنگ‌بندی و موجودی انبار</h2>
         <div class="table-wrap">
             <table>
                 <thead>
@@ -322,6 +328,8 @@ def render_dashboard_html():
                         <th>کد</th>
                         <th>نام محصول</th>
                         <th>قیمت (تومان)</th>
+                        <th>رنگ‌های موجود</th>
+                        <th>سایزهای موجود</th>
                         <th>توضیحات</th>
                         <th>موجودی انبار</th>
                         <th>عملیات</th>
@@ -339,9 +347,9 @@ def render_dashboard_html():
                 <thead>
                     <tr>
                         <th>شماره</th>
-                        <th>محصول و تعداد</th>
+                        <th>محصول، رنگ و سایز</th>
                         <th>گیرنده و تماس</th>
-                        <th>آدرس ارسال و کد پستی</th>
+                        <th>استان، شهر و آدرس پستی</th>
                         <th>مبلغ کل (تومان)</th>
                         <th>وضعیت پرداخت</th>
                         <th>کد پیگیری</th>
@@ -446,6 +454,8 @@ def render_dashboard_html():
                 "<td>" + p.id + "</td>" +
                 "<td><strong>" + p.name + "</strong></td>" +
                 "<td>" + Number(p.price).toLocaleString() + "</td>" +
+                "<td>" + (p.colors || "-") + "</td>" +
+                "<td>" + (p.sizes || "-") + "</td>" +
                 "<td>" + (p.description || "-") + "</td>" +
                 "<td>" +
                     "<div class='stock-control'>" +
@@ -471,17 +481,26 @@ def render_dashboard_html():
                 badgeHtml = badgeHtml + "<span class='sub-info'>یادآوری تلگرام ارسال شد</span>";
             }
 
+            const colorText = o.selected_color || "-";
+            const sizeText = o.selected_size || "-";
             const recName = o.recipient_name || "-";
             const recPhone = o.phone_number || "-";
+            const provText = o.province || "-";
+            const cityText = o.city || "-";
             const recAddr = o.shipping_address || "-";
             const recPostal = o.postal_code || "-";
 
             const tr = document.createElement("tr");
             tr.innerHTML =
                 "<td>#" + o.id + "<span class='sub-info'>" + o.customer_id + "</span></td>" +
-                "<td><strong>" + o.product_name + "</strong><span class='sub-info'>تعداد: " + o.quantity + " عدد</span></td>" +
+                "<td><strong>" + o.product_name + "</strong>" +
+                    "<span class='sub-info'>تعداد: " + o.quantity + " | رنگ: " + colorText + " | سایز: " + sizeText + "</span>" +
+                "</td>" +
                 "<td><strong>" + recName + "</strong><span class='sub-info'>" + recPhone + "</span></td>" +
-                "<td>" + recAddr + "<span class='sub-info'>کد پستی: " + recPostal + "</span></td>" +
+                "<td><strong>استان " + provText + " - شهر " + cityText + "</strong>" +
+                    "<span class='sub-info'>" + recAddr + "</span>" +
+                    "<span class='sub-info'>کد پستی: " + recPostal + "</span>" +
+                "</td>" +
                 "<td>" + Number(o.total_amount).toLocaleString() + "</td>" +
                 "<td>" + badgeHtml + "</td>" +
                 "<td>" + (o.ref_id || "-") + "</td>";
@@ -494,6 +513,8 @@ def render_dashboard_html():
         const nameVal = document.getElementById("prodName").value.trim();
         const priceVal = parseInt(document.getElementById("prodPrice").value, 10);
         const stockVal = parseInt(document.getElementById("prodStock").value, 10);
+        const colorsVal = document.getElementById("prodColors").value.trim();
+        const sizesVal = document.getElementById("prodSizes").value.trim();
         const descVal = document.getElementById("prodDesc").value.trim();
         const msgBox = document.getElementById("productMsg");
 
@@ -513,6 +534,8 @@ def render_dashboard_html():
                 name: nameVal,
                 price: priceVal,
                 stock: stockVal,
+                colors: colorsVal,
+                sizes: sizesVal,
                 description: descVal
             })
         });
@@ -523,6 +546,8 @@ def render_dashboard_html():
             document.getElementById("prodName").value = "";
             document.getElementById("prodPrice").value = "";
             document.getElementById("prodStock").value = "";
+            document.getElementById("prodColors").value = "";
+            document.getElementById("prodSizes").value = "";
             document.getElementById("prodDesc").value = "";
             loadDashboardData();
         } else {
