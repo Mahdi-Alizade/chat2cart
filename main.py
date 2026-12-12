@@ -26,6 +26,8 @@ class NewProductRequest(BaseModel):
     name: str
     price: int
     stock: int
+    colors: str = ""
+    sizes: str = ""
     description: str = ""
 
 
@@ -158,7 +160,14 @@ def admin_create_product(payload: NewProductRequest, x_admin_password: str = Hea
     if clean_name == "" or payload.price <= 0 or payload.stock < 0:
         return JSONResponse(status_code=400, content={"ok": False, "message": "اطلاعات محصول نامعتبر است"})
 
-    created_id = database.add_product(clean_name, payload.price, payload.stock, payload.description.strip())
+    created_id = database.add_product(
+        name=clean_name,
+        price=payload.price,
+        stock=payload.stock,
+        description=payload.description.strip(),
+        colors=payload.colors.strip(),
+        sizes=payload.sizes.strip()
+    )
     return {"ok": True, "product_id": created_id}
 
 
