@@ -57,6 +57,25 @@ def validate_postal_code(raw_postal):
     return ""
 
 
+def parse_positive_quantity(raw_text):
+    normalized = normalize_digits(raw_text)
+    cleaned = normalized.replace("تا", " ").replace("عدد", " ").strip()
+    if cleaned.isdigit():
+        num_val = int(cleaned)
+        if num_val > 0:
+            return num_val
+
+    parts = cleaned.split(" ")
+    for p in parts:
+        token = p.strip()
+        if token.isdigit():
+            num_val = int(token)
+            if num_val > 0:
+                return num_val
+
+    return 0
+
+
 def build_catalog_text():
     products = database.get_all_products()
     if len(products) == 0:
@@ -64,7 +83,12 @@ def build_catalog_text():
 
     lines = []
     for p in products:
-        line = f"کد محصول: {p['id']} | نام: {p['name']} | قیمت: {p['price']} تومان | موجودی: {p['stock']} عدد | توضیحات: {p['description']}"
+        colors_str = p["colors"] if p["colors"] != "" else "تک‌رنگ"
+        sizes_str = p["sizes"] if p["sizes"] != "" else "تک‌سایز"
+        line = (
+            f"کد محصول: {p['id']} | نام: {p['name']} | قیمت: {p['price']} تومان | "
+            f"موجودی: {p['stock']} عدد | رنگ‌ها: {colors_str} | سایزها: {sizes_str} | توضیحات: {p['description']}"
+        )
         lines.append(line)
 
     catalog_str = "\n".join(lines)
@@ -74,16 +98,13 @@ def build_catalog_text():
 def build_system_prompt():
     catalog_info = build_catalog_text()
     prompt = (
-        "تو یک فروشنده حرفه‌ای، مودب و صمیمی در یک فروشگاه آنلاین ایرانی هستی.\n"
-        "فقط بر اساس لیست محصولات زیر به مشتری مشاوره بده و قیمت و موجودی را اعلام کن:\n"
+        "تو یک فروشنده حرفه‌ای و مودب در یک فروشگاه آنلاین ایرانی هستی.\n"
+        "فقط بر اساس لیست محصولات زیر به سوالات مشتری پاسخ بده:\n"
         f"{catalog_info}\n\n"
-        "قوانین پاسخ‌گویی:\n"
-        "1. کوتاه، محترمانه و فارسی بنویس.\n"
-        "2. اگر مشتری درباره محصولی سوال پرسید، مشخصات، قیمت و موجودی آن را بگو و برای خرید راهنمایی‌اش کن.\n"
-        "3. اگر مشتری اعلام کرد قصد خرید دارد یا نام محصول را همراه با تعداد نوشت (مثلا هودی 2) یا در ادامه صحبت درباره یک محصول فقط تعداد را فرستاد (مثلا 2 یا ۲ تا)، در انتهای پیام خود حتما یک خط جدید با عبارت ###ORDER_JSON### بزن و بلافاصله بعد از آن یک JSON معتبر با این ساختار قرار بده:\n"
-        '{"ready_to_buy": true, "product_id": 1, "quantity": 1}\n'
-        "4. اگر مشتری هنوز فقط سوال می‌پرسد و خرید را نهایی نکرده است، در انتهای پیام بنویس:\n"
-        '###ORDER_JSON### {"ready_to_buy": false}'
+        "قوانین:\n"
+        "1. کوتاه و محترمانه به زبان فارسی بنویس.\n"
+        "2. برای ثبت سفارش، مشتری را راهنمایی کن که از دکمه‌های شیشه‌ای محصول مورد نظرش را انتخاب کند.\n"
+        '3. در انتهای پیام خود همیشه بنویس: ###ORDER_JSON### {"ready_to_buy": false}'
     )
     return prompt
 
@@ -114,104 +135,19 @@ def parse_llm_response(raw_output):
     return parsed
 
 
-def extract_quantity_info(text):
-    normalized = normalize_digits(text)
-    cleaned_for_words = normalized.replace("تا", " ").replace("عدد", " ")
-    words = cleaned_for_words.split(" ")
-
-    for w in words:
-        clean_w = w.strip()
-        if clean_w.isdigit():
-            val = int(clean_w)
-            if val > 0 and val < 50:
-                res = {}
-                res["found"] = True
-                res["qty"] = val
-                return res
-
-    res = {}
-    res["found"] = False
-    res["qty"] = 1
-    return res
-
-
-def match_product_in_text(text_to_search, products_list):
-    for item in products_list:
-        if item["name"] in text_to_search:
-            return item
-
-    for item in products_list:
-        name_parts = item["name"].split(" ")
-        first_word = name_parts[0]
-        if len(first_word) > 2 and first_word in text_to_search:
-            return item
-
-    return None
-
-
-def find_product_from_recent_history(customer_id, products_list):
-    history = database.get_recent_chat_history(customer_id, limit=6)
-    idx = len(history) - 1
-    while idx >= 0:
-        msg_item = history[idx]
-        content_str = msg_item.get("content", "")
-        found_prod = match_product_in_text(content_str, products_list)
-        if found_prod is not None:
-            return found_prod
-        idx = idx - 1
-
-    return None
-
-
-def generate_mock_llm_output(customer_id, user_message):
-    products = database.get_all_products()
-    if len(products) == 0:
-        return 'سلام! در حال حاضر محصولی در انبار موجود نیست.\n###ORDER_JSON### {"ready_to_buy": false}'
-
-    explicit_product = match_product_in_text(user_message, products)
-    selected_product = explicit_product
-
-    if selected_product is None:
-        selected_product = find_product_from_recent_history(customer_id, products)
-
-    if selected_product is None:
-        selected_product = products[0]
-
-    qty_info = extract_quantity_info(user_message)
-    has_number = qty_info["found"]
-    qty = qty_info["qty"]
-
-    buy_keywords = ["میخوام", "می‌خوام", "خرید", "سفارش", "لینک", "بده", "بخرم", "ثبت"]
-    has_buy_keyword = False
-    for kw in buy_keywords:
-        if kw in user_message:
-            has_buy_keyword = True
-            break
-
-    wants_to_buy = False
-    if has_buy_keyword:
-        wants_to_buy = True
-    elif has_number and (explicit_product is not None or len(user_message.strip()) <= 10):
-        wants_to_buy = True
-
-    if wants_to_buy:
-        order_json = json.dumps({
-            "ready_to_buy": True,
-            "product_id": selected_product["id"],
-            "quantity": qty
-        })
-        text_part = f"حتما! {qty} عدد {selected_product['name']} برای شما در نظر گرفته شد."
-        return f"{text_part}\n###ORDER_JSON### {order_json}"
-
-    info_text = (
-        f"سلام! محصول {selected_product['name']} با مشخصات ({selected_product['description']}) موجود است. "
-        f"قیمت هر عدد {selected_product['price']:,} تومان و موجودی انبار {selected_product['stock']} عدد می‌باشد. "
-        "اگر قصد خرید دارید تعداد را بفرمایید تا فرآیند ثبت سفارش شروع شود."
-    )
-    return f'{info_text}\n###ORDER_JSON### {{"ready_to_buy": false}}'
-
-
-def finalize_order_and_payment(customer_id, product_id, qty, recipient_name, phone_number, shipping_address, postal_code):
+def finalize_order_and_payment(
+    customer_id,
+    product_id,
+    qty,
+    selected_color,
+    selected_size,
+    recipient_name,
+    phone_number,
+    province,
+    city,
+    shipping_address,
+    postal_code
+):
     product = database.get_product_by_id(product_id)
     if product is None:
         return "متاسفانه محصول انتخابی دیگر در سیستم موجود نیست."
@@ -225,8 +161,12 @@ def finalize_order_and_payment(customer_id, product_id, qty, recipient_name, pho
         product_id=product_id,
         quantity=qty,
         total_amount=total_price,
+        selected_color=selected_color,
+        selected_size=selected_size,
         recipient_name=recipient_name,
         phone_number=phone_number,
+        province=province,
+        city=city,
         shipping_address=shipping_address,
         postal_code=postal_code
     )
@@ -240,12 +180,18 @@ def finalize_order_and_payment(customer_id, product_id, qty, recipient_name, pho
         pay_link = payment_res.get("payment_url", "")
         database.set_order_authority(order_id, auth_code)
 
+        color_label = selected_color if selected_color != "" else "-"
+        size_label = selected_size if selected_size != "" else "-"
+
         invoice_msg = (
             f"سفارش شما با موفقیت ثبت شد (شماره سفارش: #{order_id})\n\n"
-            f"محصول: {product['name']} ({qty} عدد)\n"
+            f"محصول: {product['name']}\n"
+            f"رنگ: {color_label} | سایز: {size_label} | تعداد: {qty} عدد\n"
             f"گیرنده: {recipient_name}\n"
-            f"شماره تماس: {phone_number}\n"
-            f"آدرس ارسال: {shipping_address}\n"
+            f"تلفن همراه: {phone_number}\n"
+            f"استان: {province}\n"
+            f"شهر: {city}\n"
+            f"آدرس: {shipping_address}\n"
             f"کد پستی: {postal_code}\n"
             f"مبلغ قابل پرداخت: {total_price:,} تومان\n\n"
             f"لینک پرداخت آنلاین:\n{pay_link}"
@@ -261,41 +207,99 @@ def handle_active_checkout(customer_id, user_message, session_data):
 
     if clean_input == "لغو" or clean_input == "انصراف" or clean_input == "/cancel":
         database.clear_checkout_session(customer_id)
-        return "فرآیند ثبت سفارش لغو شد. هر زمان سوالی داشتید یا قصد خرید مجدد داشتید در خدمتم."
+        return "فرآیند خرید لغو شد. برای مشاهده مجدد محصولات دستور /buy یا /products را ارسال کنید."
 
     current_step = session_data["step"]
 
+    if current_step == "ask_color":
+        return "لطفا رنگ مورد نظر خود را از بین دکمه‌های شیشه‌ای بالا انتخاب کنید (یا عبارت «لغو» را بفرستید)."
+
+    if current_step == "ask_size":
+        return "لطفا سایز مورد نظر خود را از بین دکمه‌های شیشه‌ای بالا انتخاب کنید (یا عبارت «لغو» را بفرستید)."
+
+    if current_step == "ask_quantity":
+        qty_val = parse_positive_quantity(clean_input)
+        if qty_val <= 0:
+            return "لطفا تعداد محصول را فقط به صورت عدد وارد کنید (مثلا: 1 یا 2):"
+
+        product = database.get_product_by_id(session_data["product_id"])
+        if product is None:
+            database.clear_checkout_session(customer_id)
+            return "محصول انتخابی یافت نشد. لطفا دوباره از لیست محصولات انتخاب کنید."
+
+        if qty_val > product["stock"]:
+            return f"موجودی انبار برای این محصول فقط {product['stock']} عدد است. لطفا تعدادی بین 1 تا {product['stock']} وارد کنید:"
+
+        database.update_checkout_step(customer_id, "ask_name", "quantity", qty_val)
+        return (
+            f"تعداد {qty_val} عدد ثبت شد.\n\n"
+            "مرحله ۵: لطفا **نام و نام خانوادگی** گیرنده را بنویسید:"
+        )
+
     if current_step == "ask_name":
         if len(clean_input) < 3:
-            return "نام وارد شده خیلی کوتاه است. لطفا نام و نام خانوادگی کامل گیرنده را بنویسید:"
+            return "نام وارد شده خیلی کوتاه است. لطفا نام و نام خانوادگی کامل گیرنده را وارد کنید:"
 
         database.update_checkout_step(customer_id, "ask_phone", "recipient_name", clean_input)
-        return "سپاسگزارم.\nمرحله ۲ از ۴: لطفا شماره موبایل گیرنده را وارد کنید (مثلا 09123456789):"
+        return (
+            "ثبت شد.\n\n"
+            "مرحله ۶: لطفا **شماره تلفن همراه** گیرنده را وارد کنید (مثلا: 09123456789):"
+        )
 
     if current_step == "ask_phone":
         valid_phone = validate_mobile_number(clean_input)
         if valid_phone == "":
-            return "شماره موبایل معتبر نیست. لطفا یک شماره ۱۱ رقمی که با 09 شروع می‌شود وارد کنید:"
+            return "شماره تلفن همراه معتبر نیست. لطفا شماره ۱۱ رقمی که با 09 شروع می‌شود را وارد کنید:"
 
-        database.update_checkout_step(customer_id, "ask_address", "phone_number", valid_phone)
-        return "ثبت شد.\nمرحله ۳ از ۴: لطفا استان، شهر و آدرس کامل پستی را بنویسید:"
+        database.update_checkout_step(customer_id, "ask_province", "phone_number", valid_phone)
+        return (
+            "ثبت شد.\n\n"
+            "مرحله ۷: لطفا **فقط نام استان** را بنویسید (مثلا: تهران، اردبیل، اصفهان):"
+        )
+
+    if current_step == "ask_province":
+        if len(clean_input) < 2 or len(clean_input) > 35:
+            return "لطفا فقط نام استان را کوتاه و دقیق بنویسید (مثلا: اردبیل):"
+
+        database.update_checkout_step(customer_id, "ask_city", "province", clean_input)
+        return (
+            "ثبت شد.\n\n"
+            "مرحله ۸: لطفا **فقط نام شهر** را بنویسید (مثلا: اردبیل، کرج، شیراز):"
+        )
+
+    if current_step == "ask_city":
+        if len(clean_input) < 2 or len(clean_input) > 35:
+            return "لطفا فقط نام شهر را کوتاه و دقیق بنویسید (مثلا: اردبیل):"
+
+        database.update_checkout_step(customer_id, "ask_address", "city", clean_input)
+        return (
+            "ثبت شد.\n\n"
+            "مرحله ۹: لطفا **آدرس کامل پستی** (خیابان، کوچه، پلاک و واحد) را بنویسید:"
+        )
 
     if current_step == "ask_address":
-        if len(clean_input) < 8:
-            return "آدرس وارد شده ناقص است. لطفا استان، شهر، خیابان و پلاک را کامل‌تر بنویسید:"
+        if len(clean_input) < 6:
+            return "آدرس وارد شده خیلی کوتاه است. لطفا خیابان، کوچه و پلاک را کامل‌تر بنویسید:"
 
         database.update_checkout_step(customer_id, "ask_postal", "shipping_address", clean_input)
-        return "مرحله آخر (۴ از ۴): لطفا کد پستی ۱۰ رقمی را بدون خط تیره وارد کنید:"
+        return (
+            "ثبت شد.\n\n"
+            "مرحله ۱۰ (آخر): لطفا **کد پستی ۱۰ رقمی** را بدون خط تیره وارد کنید:"
+        )
 
     if current_step == "ask_postal":
         valid_postal = validate_postal_code(clean_input)
         if valid_postal == "":
-            return "کد پستی باید دقیقاً ۱۰ رقم عددی باشد. لطفا کد پستی را مجددا وارد کنید:"
+            return "کد پستی باید دقیقاً ۱۰ رقم عددی باشد. لطفا کد پستی ۱۰ رقمی را مجددا وارد کنید:"
 
         prod_id = session_data["product_id"]
         qty = session_data["quantity"]
+        sel_color = session_data["selected_color"]
+        sel_size = session_data["selected_size"]
         rec_name = session_data["recipient_name"]
         rec_phone = session_data["phone_number"]
+        rec_province = session_data["province"]
+        rec_city = session_data["city"]
         rec_address = session_data["shipping_address"]
 
         database.clear_checkout_session(customer_id)
@@ -304,15 +308,19 @@ def handle_active_checkout(customer_id, user_message, session_data):
             customer_id=customer_id,
             product_id=prod_id,
             qty=qty,
+            selected_color=sel_color,
+            selected_size=sel_size,
             recipient_name=rec_name,
             phone_number=rec_phone,
+            province=rec_province,
+            city=rec_city,
             shipping_address=rec_address,
             postal_code=valid_postal
         )
         return final_invoice
 
     database.clear_checkout_session(customer_id)
-    return "خطایی در مراحل ثبت سفارش رخ داد. لطفا دوباره سفارش خود را اعلام کنید."
+    return "خطایی در مراحل خرید رخ داد. لطفا دوباره از لیست محصولات انتخاب کنید."
 
 
 def process_customer_message(customer_id, user_message):
@@ -325,65 +333,38 @@ def process_customer_message(customer_id, user_message):
         return step_reply
 
     api_key = config.get_live_openai_key()
-    if api_key == "" or "your_" in api_key:
-        fallback_msg = "کلید OPENAI_API_KEY در فایل .env تنظیم نشده است. لطفا کلید API یا عبارت mock را وارد کنید."
-        database.save_chat_message(customer_id, "assistant", fallback_msg)
-        return fallback_msg
+    if api_key == "" or "your_" in api_key or api_key.lower() == "mock":
+        guide_msg = "برای شروع خرید، یکی از محصولات زیر را از دکمه‌های شیشه‌ای انتخاب کنید:"
+        database.save_chat_message(customer_id, "assistant", guide_msg)
+        return guide_msg
 
-    if api_key.lower() == "mock":
-        raw_reply = generate_mock_llm_output(customer_id, user_message)
-    else:
-        client = OpenAI(
-            api_key=api_key,
-            base_url=config.get_live_openai_base_url()
+    client = OpenAI(
+        api_key=api_key,
+        base_url=config.get_live_openai_base_url()
+    )
+
+    history = database.get_recent_chat_history(customer_id, limit=8)
+
+    messages_for_llm = []
+    sys_msg = {}
+    sys_msg["role"] = "system"
+    sys_msg["content"] = build_system_prompt()
+    messages_for_llm.append(sys_msg)
+
+    for h in history:
+        messages_for_llm.append(h)
+
+    try:
+        completion = client.chat.completions.create(
+            model=config.get_live_openai_model(),
+            messages=messages_for_llm,
+            temperature=0.4
         )
-
-        history = database.get_recent_chat_history(customer_id, limit=8)
-
-        messages_for_llm = []
-        sys_msg = {}
-        sys_msg["role"] = "system"
-        sys_msg["content"] = build_system_prompt()
-        messages_for_llm.append(sys_msg)
-
-        for h in history:
-            messages_for_llm.append(h)
-
-        try:
-            completion = client.chat.completions.create(
-                model=config.get_live_openai_model(),
-                messages=messages_for_llm,
-                temperature=0.4
-            )
-            raw_reply = completion.choices[0].message.content
-        except Exception as exc:
-            err_reply = f"خطا در ارتباط با سرویس هوش مصنوعی: {str(exc)}"
-            database.save_chat_message(customer_id, "assistant", err_reply)
-            return err_reply
-
-    parsed = parse_llm_response(raw_reply)
-    final_reply = parsed["reply_text"]
-    intent = parsed["order_intent"]
-
-    if intent.get("ready_to_buy") is True:
-        prod_id = intent.get("product_id")
-        qty = intent.get("quantity", 1)
-
-        if not isinstance(qty, int) or qty < 1:
-            qty = 1
-
-        product = database.get_product_by_id(prod_id)
-        if product is None:
-            final_reply = final_reply + "\n\nمتاسفانه محصول انتخابی در سیستم پیدا نشد. لطفا نام محصول را دقیق‌تر بفرمایید."
-        elif product["stock"] < qty:
-            final_reply = final_reply + f"\n\nمتاسفانه موجودی فعلی {product['name']} فقط {product['stock']} عدد است."
-        else:
-            database.start_checkout_session(customer_id, prod_id, qty)
-            final_reply = (
-                final_reply
-                + "\n\nبرای تکمیل سفارش و صدور لینک پرداخت، لطفا اطلاعات ارسال را وارد کنید (برای انصراف عبارت «لغو» را بفرستید)."
-                + "\nمرحله ۱ از ۴: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
-            )
+        raw_reply = completion.choices[0].message.content
+        parsed = parse_llm_response(raw_reply)
+        final_reply = parsed["reply_text"]
+    except Exception:
+        final_reply = "برای مشاهده لیست محصولات و شروع خرید، از دکمه‌های شیشه‌ای زیر استفاده کنید:"
 
     database.save_chat_message(customer_id, "assistant", final_reply)
     return final_reply
