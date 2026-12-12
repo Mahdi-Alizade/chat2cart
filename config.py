@@ -36,6 +36,12 @@ if raw_sandbox == "true" or raw_sandbox == "1":
 else:
     ZARINPAL_SANDBOX = False
 
+raw_direct = os.getenv("ZARINPAL_DIRECT", "true").lower()
+if raw_direct == "true" or raw_direct == "1":
+    ZARINPAL_DIRECT = True
+else:
+    ZARINPAL_DIRECT = False
+
 raw_db_url = os.getenv("DATABASE_URL", "sqlite:///./chat2cart.db")
 clean_db_name = raw_db_url.replace("sqlite:///./", "")
 clean_db_name = clean_db_name.replace("sqlite:///", "")
@@ -61,9 +67,23 @@ def get_live_abandoned_cart_minutes():
     return 30
 
 
+def get_live_zarinpal_merchant_id():
+    load_dotenv(override=True)
+    merchant = os.getenv("ZARINPAL_MERCHANT_ID", "")
+    return merchant.strip()
+
+
 def get_live_zarinpal_sandbox():
     load_dotenv(override=True)
     val = os.getenv("ZARINPAL_SANDBOX", "true").strip().lower()
+    if val == "true" or val == "1":
+        return True
+    return False
+
+
+def get_live_zarinpal_direct():
+    load_dotenv(override=True)
+    val = os.getenv("ZARINPAL_DIRECT", "true").strip().lower()
     if val == "true" or val == "1":
         return True
     return False
@@ -110,7 +130,8 @@ def check_missing_secrets():
     if live_key == "" or "your_" in live_key:
         missing_list.append("OPENAI_API_KEY")
 
-    if ZARINPAL_MERCHANT_ID == "":
+    live_merchant = get_live_zarinpal_merchant_id()
+    if live_merchant == "":
         missing_list.append("ZARINPAL_MERCHANT_ID")
 
     return missing_list
