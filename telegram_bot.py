@@ -181,13 +181,13 @@ def proceed_to_size_or_quantity(chat_id, customer_key, product):
     if len(size_list) > 0:
         database.update_checkout_step(customer_key, "ask_size", "selected_size", "")
         size_kb = build_sizes_inline_keyboard(size_list)
-        msg = f"مرحله ۳: لطفا **سایز** محصول ({product['name']}) را از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
+        msg = f"مرحله ۳: لطفا سایز محصول ({product['name']}) را از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
         send_telegram_message(chat_id, msg, inline_keyboard=size_kb)
         return
 
     database.update_checkout_step(customer_key, "ask_quantity", "selected_size", "تک‌سایز")
     msg = (
-        f"مرحله ۴: لطفا **تعداد** مورد نظر خود از «{product['name']}» را به عدد وارد کنید "
+        f"مرحله ۴: لطفا تعداد مورد نظر خود از «{product['name']}» را به عدد وارد کنید "
         f"(موجودی انبار: {product['stock']} عدد):"
     )
     send_telegram_message(chat_id, msg)
@@ -250,9 +250,9 @@ def handle_callback_query(callback_obj):
             database.start_checkout_session(customer_key, prod_id, quantity=1, initial_step="ask_color")
             color_kb = build_colors_inline_keyboard(color_list)
             msg = (
-                f"محصول انتخابی: **{product['name']}**\n"
+                f"محصول انتخابی: {product['name']}\n"
                 f"قیمت واحد: {product['price']:,} تومان | موجودی: {product['stock']} عدد\n\n"
-                "مرحله ۲: لطفا **رنگ** مورد نظر خود را از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
+                "مرحله ۲: لطفا رنگ مورد نظر خود را از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
             )
             send_telegram_message(chat_id, msg, inline_keyboard=color_kb)
             return
@@ -290,7 +290,7 @@ def handle_callback_query(callback_obj):
         database.update_checkout_step(customer_key, "ask_size", "selected_color", chosen_color)
         answer_callback_query(cb_id, f"رنگ {chosen_color} انتخاب شد")
 
-        send_telegram_message(chat_id, f"رنگ انتخابی: **{chosen_color}** ✅")
+        send_telegram_message(chat_id, f"رنگ انتخابی: {chosen_color} ✅")
         proceed_to_size_or_quantity(chat_id, customer_key, product)
         return
 
@@ -323,8 +323,8 @@ def handle_callback_query(callback_obj):
         answer_callback_query(cb_id, f"سایز {chosen_size} انتخاب شد")
 
         msg = (
-            f"سایز انتخابی: **{chosen_size}** ✅\n\n"
-            f"مرحله ۴: لطفا **تعداد** مورد نظر خود از «{product['name']}» را به عدد وارد کنید "
+            f"سایز انتخابی: {chosen_size} ✅\n\n"
+            f"مرحله ۴: لطفا تعداد مورد نظر خود از «{product['name']}» را به عدد وارد کنید "
             f"(موجودی انبار: {product['stock']} عدد):"
         )
         send_telegram_message(chat_id, msg)
