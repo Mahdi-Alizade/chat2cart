@@ -122,6 +122,15 @@
                     <input type="text" id="recPostal" class="form-input" placeholder="بدون خط تیره (۱۰ رقم)" maxlength="10" required>
                 </div>
 
+                <div class="option-group">
+                    <label for="discountCodeInput" class="option-label">۱۰. کد تخفیف (اختیاری):</label>
+                    <div class="discount-row">
+                        <input type="text" id="discountCodeInput" class="form-input ltr-input" placeholder="مثلا: OFF20">
+                        <button type="button" id="applyDiscountBtn" class="btn-outline">اعمال کد</button>
+                    </div>
+                    <div id="discountStatusText" class="discount-note"></div>
+                </div>
+
                 <div class="summary-bar">
                     <span>مبلغ قابل پرداخت:</span>
                     <span id="totalPriceDisplay">0 تومان</span>

@@ -29,6 +29,11 @@ a {
     color: inherit;
 }
 
+.ltr-input {
+    direction: ltr;
+    text-align: left;
+}
+
 /* Navbar */
 .navbar {
     background: var(--surface);
@@ -84,6 +89,7 @@ a {
     font-size: 13px;
     font-weight: 700;
     cursor: pointer;
+    white-space: nowrap;
 }
 
 .btn-outline:hover {
@@ -131,7 +137,7 @@ a {
 }
 
 .hero-text {
-    max-width: 640px;
+    max-width: 660px;
 }
 
 .hero-text h1 {
@@ -144,6 +150,7 @@ a {
     margin: 0 0 22px 0;
     color: #dbeafe;
     font-size: 15px;
+    white-space: pre-line;
 }
 
 .hero-actions {
@@ -483,6 +490,16 @@ a {
     .grid-2 {
         grid-template-columns: 1fr;
     }
+}
+
+.discount-row {
+    display: flex;
+    gap: 8px;
+}
+
+.discount-note {
+    font-size: 12px;
+    margin-top: 6px;
 }
 
 .summary-bar {

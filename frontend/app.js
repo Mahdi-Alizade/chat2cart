@@ -2,6 +2,8 @@ let allProducts = [];
 let selectedProduct = null;
 let selectedColor = "";
 let selectedSize = "";
+let appliedDiscountCode = "";
+let appliedDiscountAmount = 0;
 
 function getActiveStoreSlug() {
     const path = window.location.pathname || "/";
@@ -70,11 +72,20 @@ async function loadActiveStoreInfo() {
         const res = await fetch("/api/store-info?store=" + encodeURIComponent(slug));
         const data = await res.json();
         if (res.ok && data.ok && data.store) {
-            document.title = data.store.store_name + " | فروشگاه آنلاین";
-            document.getElementById("navBrandName").textContent = data.store.store_name;
-            document.getElementById("heroStoreTitle").textContent = data.store.store_name;
-            document.getElementById("catalogHeading").textContent = "محصولات " + data.store.store_name;
-            document.getElementById("chatHeaderTitle").textContent = "پشتیبانی " + data.store.store_name;
+            const storeTitle = data.store.store_name;
+            document.title = storeTitle + " | فروشگاه آنلاین";
+            document.getElementById("navBrandName").textContent = storeTitle;
+            document.getElementById("heroStoreTitle").textContent = storeTitle;
+            document.getElementById("catalogHeading").textContent = "محصولات " + storeTitle;
+            document.getElementById("chatHeaderTitle").textContent = "پشتیبانی " + storeTitle;
+
+            const customWelcome = (data.store.welcome_message || "").trim();
+            if (customWelcome !== "") {
+                const formattedWelcome = customWelcome
+                    .split("{name}").join("مشتری گرامی")
+                    .split("{store}").join(storeTitle);
+                document.getElementById("heroStoreSubtitle").textContent = formattedWelcome;
+            }
         }
     } catch (err) {
         // Fallback to default title
@@ -159,10 +170,14 @@ function openCheckoutModal(productId) {
     selectedProduct = found;
     selectedColor = "";
     selectedSize = "";
+    appliedDiscountCode = "";
+    appliedDiscountAmount = 0;
 
     document.getElementById("modalProductTitle").textContent = "سفارش: " + found.name;
     document.getElementById("stockHint").textContent = "(حداکثر موجودی: " + found.stock + " عدد)";
     document.getElementById("checkoutFeedback").innerHTML = "";
+    document.getElementById("discountCodeInput").value = "";
+    document.getElementById("discountStatusText").textContent = "";
 
     const qtyInput = document.getElementById("orderQty");
     qtyInput.value = 1;
@@ -216,17 +231,83 @@ function renderOptionChips(containerId, list, fallbackLabel, onSelect) {
     });
 }
 
-function updateTotalPrice() {
-    if (!selectedProduct) {
-        return;
-    }
+function getCurrentQuantity() {
     const rawQty = normalizeDigits(document.getElementById("orderQty").value);
     let qty = parseInt(rawQty, 10);
     if (isNaN(qty) || qty < 1) {
         qty = 1;
     }
-    const total = selectedProduct.price * qty;
-    document.getElementById("totalPriceDisplay").textContent = total.toLocaleString() + " تومان";
+    return qty;
+}
+
+function updateTotalPrice() {
+    if (!selectedProduct) {
+        return;
+    }
+    const qty = getCurrentQuantity();
+    const subtotal = selectedProduct.price * qty;
+    const finalTotal = Math.max(0, subtotal - appliedDiscountAmount);
+
+    if (appliedDiscountAmount > 0) {
+        document.getElementById("totalPriceDisplay").innerHTML =
+            "<span style='text-decoration:line-through; color:#64748b; font-size:12px; margin-left:6px;'>" +
+            subtotal.toLocaleString() + "</span>" +
+            finalTotal.toLocaleString() + " تومان";
+    } else {
+        document.getElementById("totalPriceDisplay").textContent = subtotal.toLocaleString() + " تومان";
+    }
+}
+
+async function applyDiscountCode() {
+    if (!selectedProduct) {
+        return;
+    }
+    const statusEl = document.getElementById("discountStatusText");
+    const codeText = document.getElementById("discountCodeInput").value.trim();
+
+    if (!codeText) {
+        appliedDiscountCode = "";
+        appliedDiscountAmount = 0;
+        statusEl.style.color = "#dc2626";
+        statusEl.textContent = "لطفا کد تخفیف را وارد کنید.";
+        updateTotalPrice();
+        return;
+    }
+
+    const subtotal = selectedProduct.price * getCurrentQuantity();
+    statusEl.style.color = "#64748b";
+    statusEl.textContent = "در حال بررسی کد...";
+
+    try {
+        const res = await fetch("/api/validate-discount", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                store_slug: getActiveStoreSlug(),
+                code: codeText,
+                subtotal_amount: subtotal
+            })
+        });
+        const data = await res.json();
+
+        if (!res.ok || !data.ok) {
+            appliedDiscountCode = "";
+            appliedDiscountAmount = 0;
+            statusEl.style.color = "#dc2626";
+            statusEl.textContent = data.message || "کد تخفیف نامعتبر است.";
+            updateTotalPrice();
+            return;
+        }
+
+        appliedDiscountCode = data.code;
+        appliedDiscountAmount = data.discount_amount;
+        statusEl.style.color = "#16a34a";
+        statusEl.textContent = "کد " + data.code + " اعمال شد (" + Number(data.discount_amount).toLocaleString() + " تومان تخفیف)";
+        updateTotalPrice();
+    } catch (err) {
+        statusEl.style.color = "#dc2626";
+        statusEl.textContent = "خطا در بررسی کد تخفیف.";
+    }
 }
 
 function closeCheckoutModal() {
@@ -243,11 +324,14 @@ async function handleCheckoutSubmit(event) {
     const submitBtn = document.getElementById("submitOrderBtn");
     feedback.innerHTML = "";
 
-    const qty = parseInt(normalizeDigits(document.getElementById("orderQty").value), 10);
+    const qty = getCurrentQuantity();
+    const typedCode = document.getElementById("discountCodeInput").value.trim();
+    const codeToSend = appliedDiscountCode || typedCode;
+
     const payload = {
         store_slug: getActiveStoreSlug(),
         product_id: selectedProduct.id,
-        quantity: isNaN(qty) ? 1 : qty,
+        quantity: qty,
         selected_color: selectedColor,
         selected_size: selectedSize,
         recipient_name: document.getElementById("recName").value.trim(),
@@ -255,7 +339,8 @@ async function handleCheckoutSubmit(event) {
         province: document.getElementById("recProvince").value.trim(),
         city: document.getElementById("recCity").value.trim(),
         shipping_address: document.getElementById("recAddress").value.trim(),
-        postal_code: normalizeDigits(document.getElementById("recPostal").value.trim())
+        postal_code: normalizeDigits(document.getElementById("recPostal").value.trim()),
+        discount_code: codeToSend
     };
 
     submitBtn.disabled = true;
@@ -314,10 +399,14 @@ async function handleTrackOrder(event) {
         const statusText = ord.status === "paid" ? "پرداخت شده ✅" : "در انتظار پرداخت ⏳";
         let extraHtml = "";
 
+        if (ord.discount_code && ord.discount_amount > 0) {
+            extraHtml += "<br><strong>کد تخفیف:</strong> " + ord.discount_code + " (" + Number(ord.discount_amount).toLocaleString() + " تومان)";
+        }
+
         if (ord.status === "paid" && ord.ref_id) {
-            extraHtml = "<br><strong>کد پیگیری بانکی:</strong> " + ord.ref_id;
+            extraHtml += "<br><strong>کد پیگیری بانکی:</strong> " + ord.ref_id;
         } else if (ord.payment_url) {
-            extraHtml = "<br><a href='" + ord.payment_url + "' class='btn-primary' style='display:inline-block; margin-top:8px;'>تکمیل پرداخت آنلاین</a>";
+            extraHtml += "<br><a href='" + ord.payment_url + "' class='btn-primary' style='display:inline-block; margin-top:8px;'>تکمیل پرداخت آنلاین</a>";
         }
 
         resultBox.innerHTML =
@@ -402,7 +491,14 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     });
 
-    document.getElementById("orderQty").addEventListener("input", updateTotalPrice);
+    document.getElementById("orderQty").addEventListener("input", function () {
+        if (appliedDiscountCode !== "") {
+            applyDiscountCode();
+        } else {
+            updateTotalPrice();
+        }
+    });
+    document.getElementById("applyDiscountBtn").addEventListener("click", applyDiscountCode);
     document.getElementById("checkoutForm").addEventListener("submit", handleCheckoutSubmit);
     document.getElementById("trackForm").addEventListener("submit", handleTrackOrder);
 
