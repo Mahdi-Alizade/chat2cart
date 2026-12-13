@@ -132,7 +132,8 @@ def finalize_order_and_payment(
     city,
     shipping_address,
     postal_code,
-    store_id=1
+    store_id=1,
+    discount_code=""
 ):
     store = database.get_store_by_id(store_id)
     if store is None:
@@ -145,12 +146,23 @@ def finalize_order_and_payment(
     if product["stock"] < qty:
         return f"متاسفانه موجودی فعلی {product['name']} به {product['stock']} عدد کاهش یافته و امکان ثبت {qty} عدد وجود ندارد."
 
-    total_price = product["price"] * qty
+    subtotal_price = product["price"] * qty
+    applied_code = ""
+    applied_discount = 0
+    final_price = subtotal_price
+
+    if str(discount_code or "").strip() != "":
+        disc_res = database.validate_discount_code(store_id, discount_code, subtotal_price)
+        if disc_res.get("ok") is True:
+            applied_code = disc_res["code"]
+            applied_discount = disc_res["discount_amount"]
+            final_price = disc_res["final_amount"]
+
     order_id = database.create_order(
         customer_id=customer_id,
         product_id=product_id,
         quantity=qty,
-        total_amount=total_price,
+        total_amount=final_price,
         selected_color=selected_color,
         selected_size=selected_size,
         recipient_name=recipient_name,
@@ -159,14 +171,16 @@ def finalize_order_and_payment(
         city=city,
         shipping_address=shipping_address,
         postal_code=postal_code,
-        store_id=store_id
+        store_id=store_id,
+        discount_code=applied_code,
+        discount_amount=applied_discount
     )
 
     callback = f"{config.BASE_URL}/payment/callback"
     desc = f"{store['store_name']} - سفارش #{order_id} - {product['name']} ({qty} عدد)"
 
     payment_res = zarinpal.create_payment_link(
-        amount_toman=total_price,
+        amount_toman=final_price,
         description=desc,
         callback_url=callback,
         merchant_id=store["zarinpal_merchant_id"],
@@ -181,6 +195,16 @@ def finalize_order_and_payment(
         color_label = selected_color if selected_color != "" else "-"
         size_label = selected_size if selected_size != "" else "-"
 
+        price_lines = ""
+        if applied_discount > 0:
+            price_lines = (
+                f"مبلغ کل: {subtotal_price:,} تومان\n"
+                f"کد تخفیف ({applied_code}): {applied_discount:,}- تومان\n"
+                f"مبلغ قابل پرداخت: {final_price:,} تومان\n\n"
+            )
+        else:
+            price_lines = f"مبلغ قابل پرداخت: {final_price:,} تومان\n\n"
+
         invoice_msg = (
             f"سفارش شما در «{store['store_name']}» ثبت شد (شماره سفارش: #{order_id})\n\n"
             f"محصول: {product['name']}\n"
@@ -191,7 +215,7 @@ def finalize_order_and_payment(
             f"شهر: {city}\n"
             f"آدرس: {shipping_address}\n"
             f"کد پستی: {postal_code}\n"
-            f"مبلغ قابل پرداخت: {total_price:,} تومان\n\n"
+            f"{price_lines}"
             f"لینک پرداخت آنلاین:\n{pay_link}"
         )
         return invoice_msg
@@ -282,13 +306,36 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
         database.update_checkout_step(customer_id, "ask_postal", "shipping_address", clean_input, store_id=store_id)
         return (
             "ثبت شد.\n\n"
-            "مرحله ۱۰ (آخر): لطفا کد پستی ۱۰ رقمی را بدون خط تیره وارد کنید:"
+            "مرحله ۱۰: لطفا کد پستی ۱۰ رقمی را بدون خط تیره وارد کنید:"
         )
 
     if current_step == "ask_postal":
         valid_postal = validate_postal_code(clean_input)
         if valid_postal == "":
             return "کد پستی باید دقیقاً ۱۰ رقم عددی باشد. لطفا کد پستی ۱۰ رقمی را مجددا وارد کنید:"
+
+        database.update_checkout_step(customer_id, "ask_discount", "postal_code", valid_postal, store_id=store_id)
+        return (
+            "کد پستی ثبت شد.\n\n"
+            "مرحله ۱۱ (آخر): اگر کد تخفیف دارید وارد کنید، در غیر این صورت کلمه «ندارم» را بفرستید:"
+        )
+
+    if current_step == "ask_discount":
+        skip_words = ["ندارم", "خیر", "نه", "رد", "skip", "/skip", "-"]
+        chosen_code = ""
+
+        if clean_input.lower() not in skip_words:
+            product = database.get_product_by_id(session_data["product_id"], store_id=store_id)
+            if product is None:
+                database.clear_checkout_session(customer_id, store_id=store_id)
+                return "محصول انتخابی یافت نشد. لطفا دوباره از لیست محصولات انتخاب کنید."
+
+            subtotal = product["price"] * session_data["quantity"]
+            check_res = database.validate_discount_code(store_id, clean_input, subtotal)
+            if not check_res.get("ok"):
+                return f"{check_res.get('message', 'کد تخفیف نامعتبر است.')}\nلطفا کد تخفیف معتبر دیگری وارد کنید یا عبارت «ندارم» را بفرستید:"
+
+            chosen_code = check_res["code"]
 
         prod_id = session_data["product_id"]
         qty = session_data["quantity"]
@@ -299,6 +346,7 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
         rec_province = session_data["province"]
         rec_city = session_data["city"]
         rec_address = session_data["shipping_address"]
+        rec_postal = session_data["postal_code"]
 
         database.clear_checkout_session(customer_id, store_id=store_id)
 
@@ -313,8 +361,9 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
             province=rec_province,
             city=rec_city,
             shipping_address=rec_address,
-            postal_code=valid_postal,
-            store_id=store_id
+            postal_code=rec_postal,
+            store_id=store_id,
+            discount_code=chosen_code
         )
         return final_invoice
 
