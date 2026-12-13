@@ -45,6 +45,20 @@ class StoreSettingsRequest(BaseModel):
     zarinpal_merchant_id: str = ""
     zarinpal_sandbox: bool = True
     abandoned_cart_minutes: int = 30
+    welcome_message: str = ""
+
+
+class DiscountCreateRequest(BaseModel):
+    code: str
+    discount_type: str
+    discount_value: int
+    max_uses: int = 0
+
+
+class DiscountValidateRequest(BaseModel):
+    store_slug: str = "default"
+    code: str
+    subtotal_amount: int
 
 
 class NewProductRequest(BaseModel):
@@ -72,6 +86,7 @@ class WebCheckoutRequest(BaseModel):
     city: str
     shipping_address: str
     postal_code: str
+    discount_code: str = ""
 
 
 def build_receipt_html(title, message, order_id="", ref_id="", store_slug="default", is_success=True):
@@ -194,9 +209,23 @@ def get_public_store_info(store: str = "default"):
             "id": st["id"],
             "slug": st["slug"],
             "store_name": st["store_name"],
-            "owner_name": st["owner_name"]
+            "owner_name": st["owner_name"],
+            "welcome_message": st["welcome_message"]
         }
     }
+
+
+@app.post("/api/validate-discount")
+def public_validate_discount(payload: DiscountValidateRequest):
+    store = database.get_store_by_slug(payload.store_slug)
+    if store is None:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه یافت نشد."})
+
+    res = database.validate_discount_code(store["id"], payload.code, payload.subtotal_amount)
+    if not res.get("ok"):
+        return JSONResponse(status_code=400, content=res)
+
+    return res
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
@@ -264,10 +293,56 @@ def admin_update_settings(payload: StoreSettingsRequest, x_store_token: str = He
         telegram_bot_token=payload.telegram_bot_token,
         zarinpal_merchant_id=payload.zarinpal_merchant_id,
         zarinpal_sandbox=payload.zarinpal_sandbox,
-        abandoned_cart_minutes=payload.abandoned_cart_minutes
+        abandoned_cart_minutes=payload.abandoned_cart_minutes,
+        welcome_message=payload.welcome_message
     )
     if not updated:
         return JSONResponse(status_code=400, content={"ok": False, "message": "اطلاعات تنظیمات نامعتبر است."})
+
+    return {"ok": True}
+
+
+@app.post("/admin/discounts")
+def admin_create_discount(payload: DiscountCreateRequest, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    ok, result = database.create_discount_code(
+        store_id=store["id"],
+        raw_code=payload.code,
+        discount_type=payload.discount_type,
+        discount_value=payload.discount_value,
+        max_uses=payload.max_uses
+    )
+    if not ok:
+        return JSONResponse(status_code=400, content={"ok": False, "message": result})
+
+    return {"ok": True, "discount_id": result}
+
+
+@app.put("/admin/discounts/{code_id}/toggle")
+def admin_toggle_discount(code_id: int, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    toggled = database.toggle_discount_code(code_id, store["id"])
+    if not toggled:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "کد تخفیف یافت نشد."})
+
+    return {"ok": True}
+
+
+@app.delete("/admin/discounts/{code_id}")
+def admin_delete_discount(code_id: int, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    deleted = database.delete_discount_code(code_id, store["id"])
+    if not deleted:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "کد تخفیف یافت نشد."})
 
     return {"ok": True}
 
@@ -379,14 +454,27 @@ def web_store_checkout(payload: WebCheckoutRequest):
     if valid_postal == "":
         return JSONResponse(status_code=400, content={"ok": False, "message": "کد پستی باید دقیقاً ۱۰ رقم عددی باشد."})
 
-    total_price = product["price"] * payload.quantity
+    subtotal_price = product["price"] * payload.quantity
+    applied_code = ""
+    applied_discount = 0
+    final_price = subtotal_price
+
+    raw_disc_code = str(payload.discount_code or "").strip()
+    if raw_disc_code != "":
+        disc_res = database.validate_discount_code(store["id"], raw_disc_code, subtotal_price)
+        if not disc_res.get("ok"):
+            return JSONResponse(status_code=400, content={"ok": False, "message": disc_res.get("message", "کد تخفیف نامعتبر است.")})
+        applied_code = disc_res["code"]
+        applied_discount = disc_res["discount_amount"]
+        final_price = disc_res["final_amount"]
+
     customer_key = f"web_{valid_phone}"
 
     order_id = database.create_order(
         customer_id=customer_key,
         product_id=product["id"],
         quantity=payload.quantity,
-        total_amount=total_price,
+        total_amount=final_price,
         selected_color=payload.selected_color.strip(),
         selected_size=payload.selected_size.strip(),
         recipient_name=rec_name,
@@ -395,13 +483,15 @@ def web_store_checkout(payload: WebCheckoutRequest):
         city=city,
         shipping_address=address,
         postal_code=valid_postal,
-        store_id=store["id"]
+        store_id=store["id"],
+        discount_code=applied_code,
+        discount_amount=applied_discount
     )
 
     callback_url = f"{config.BASE_URL}/payment/callback"
     desc = f"{store['store_name']} - سفارش وب #{order_id} - {product['name']}"
     pay_res = zarinpal.create_payment_link(
-        amount_toman=total_price,
+        amount_toman=final_price,
         description=desc,
         callback_url=callback_url,
         merchant_id=store["zarinpal_merchant_id"],
@@ -415,7 +505,7 @@ def web_store_checkout(payload: WebCheckoutRequest):
         return {
             "ok": True,
             "order_id": order_id,
-            "total_amount": total_price,
+            "total_amount": final_price,
             "payment_url": pay_link
         }
 
@@ -459,6 +549,8 @@ def track_web_order(order_id: str = "", phone: str = ""):
             "selected_color": order["selected_color"],
             "selected_size": order["selected_size"],
             "total_amount": order["total_amount"],
+            "discount_code": order["discount_code"],
+            "discount_amount": order["discount_amount"],
             "status": order["status"],
             "ref_id": order["ref_id"],
             "payment_url": pay_url
