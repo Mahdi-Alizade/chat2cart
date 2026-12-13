@@ -1,5 +1,7 @@
+import os
 from fastapi import FastAPI, Header
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import uvicorn
 import config
@@ -11,6 +13,9 @@ import admin_panel
 import cart_reminder
 
 app = FastAPI(title="Chat2Cart Core API")
+
+os.makedirs("frontend", exist_ok=True)
+app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
 
 class ChatMessageRequest(BaseModel):
@@ -33,6 +38,19 @@ class NewProductRequest(BaseModel):
 
 class UpdateStockRequest(BaseModel):
     stock: int
+
+
+class WebCheckoutRequest(BaseModel):
+    product_id: int
+    quantity: int
+    selected_color: str = ""
+    selected_size: str = ""
+    recipient_name: str
+    phone_number: str
+    province: str
+    city: str
+    shipping_address: str
+    postal_code: str
 
 
 def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
@@ -85,6 +103,17 @@ def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
                 color: #374151;
                 line-height: 1.8;
             }}
+            a.back-btn {{
+                display: inline-block;
+                margin-top: 16px;
+                padding: 10px 18px;
+                background: #2563eb;
+                color: #ffffff;
+                text-decoration: none;
+                border-radius: 8px;
+                font-size: 13px;
+                font-weight: bold;
+            }}
         </style>
     </head>
     <body>
@@ -92,7 +121,7 @@ def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
             <div class="status-dot">{title}</div>
             <p>{message}</p>
             {extra_rows}
-            <p style="margin-top: 20px; font-size: 13px; color: #6b7280;">می‌توانید این صفحه را ببندید و به گفتگو در ربات برگردید.</p>
+            <a href="/" class="back-btn">بازگشت به صفحه اصلی فروشگاه</a>
         </div>
     </body>
     </html>
@@ -109,6 +138,11 @@ def startup_event():
 
 
 @app.get("/")
+def serve_storefront_home():
+    return FileResponse("frontend/index.html")
+
+
+@app.get("/health")
 def health_check():
     res = {}
     res["service"] = "chat2cart"
@@ -212,6 +246,112 @@ def list_store_orders():
     response_data["count"] = len(orders)
     response_data["orders"] = orders
     return response_data
+
+
+@app.post("/api/web-checkout")
+def web_store_checkout(payload: WebCheckoutRequest):
+    product = database.get_product_by_id(payload.product_id)
+    if product is None:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "محصول انتخابی یافت نشد."})
+
+    if payload.quantity < 1 or payload.quantity > product["stock"]:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "message": f"تعداد درخواستی باید بین 1 تا {product['stock']} باشد."}
+        )
+
+    rec_name = payload.recipient_name.strip()
+    if len(rec_name) < 3:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "نام و نام خانوادگی گیرنده را کامل وارد کنید."})
+
+    valid_phone = sales_agent.validate_mobile_number(payload.phone_number)
+    if valid_phone == "":
+        return JSONResponse(status_code=400, content={"ok": False, "message": "شماره تلفن همراه معتبر نیست (۱۱ رقم با شروع 09)."})
+
+    province = payload.province.strip()
+    city = payload.city.strip()
+    address = payload.shipping_address.strip()
+    if len(province) < 2 or len(city) < 2 or len(address) < 6:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "استان، شهر و آدرس پستی را دقیق وارد کنید."})
+
+    valid_postal = sales_agent.validate_postal_code(payload.postal_code)
+    if valid_postal == "":
+        return JSONResponse(status_code=400, content={"ok": False, "message": "کد پستی باید دقیقاً ۱۰ رقم عددی باشد."})
+
+    total_price = product["price"] * payload.quantity
+    customer_key = f"web_{valid_phone}"
+
+    order_id = database.create_order(
+        customer_id=customer_key,
+        product_id=product["id"],
+        quantity=payload.quantity,
+        total_amount=total_price,
+        selected_color=payload.selected_color.strip(),
+        selected_size=payload.selected_size.strip(),
+        recipient_name=rec_name,
+        phone_number=valid_phone,
+        province=province,
+        city=city,
+        shipping_address=address,
+        postal_code=valid_postal
+    )
+
+    callback_url = f"{config.BASE_URL}/payment/callback"
+    desc = f"سفارش وب #{order_id} - {product['name']} ({payload.quantity} عدد) - {rec_name}"
+    pay_res = zarinpal.create_payment_link(total_price, desc, callback_url)
+
+    if pay_res.get("ok") is True:
+        auth_code = pay_res.get("authority", "")
+        pay_link = pay_res.get("payment_url", "")
+        database.set_order_authority(order_id, auth_code)
+        return {
+            "ok": True,
+            "order_id": order_id,
+            "total_amount": total_price,
+            "payment_url": pay_link
+        }
+
+    return JSONResponse(
+        status_code=502,
+        content={"ok": False, "message": f"سفارش #{order_id} ثبت شد اما خطا در درگاه رخ داد: {pay_res.get('error', '')}"}
+    )
+
+
+@app.get("/api/track-order")
+def track_web_order(order_id: str = "", phone: str = ""):
+    clean_id = sales_agent.normalize_digits(order_id).strip()
+    if not clean_id.isdigit():
+        return JSONResponse(status_code=400, content={"ok": False, "message": "شماره سفارش معتبر نیست."})
+
+    valid_phone = sales_agent.validate_mobile_number(phone)
+    if valid_phone == "":
+        return JSONResponse(status_code=400, content={"ok": False, "message": "شماره موبایل معتبر نیست."})
+
+    order = database.get_order_by_id(int(clean_id))
+    if order is None or order["phone_number"] != valid_phone:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "سفارشی با این مشخصات یافت نشد."})
+
+    product = database.get_product_by_id(order["product_id"])
+    prod_name = product["name"] if product is not None else "محصول"
+
+    pay_url = ""
+    if order["status"] == "pending" and order["authority"] != "":
+        pay_url = cart_reminder.build_zarinpal_start_url(order["authority"])
+
+    return {
+        "ok": True,
+        "order": {
+            "id": order["id"],
+            "product_name": prod_name,
+            "quantity": order["quantity"],
+            "selected_color": order["selected_color"],
+            "selected_size": order["selected_size"],
+            "total_amount": order["total_amount"],
+            "status": order["status"],
+            "ref_id": order["ref_id"],
+            "payment_url": pay_url
+        }
+    }
 
 
 @app.post("/test-chat")
