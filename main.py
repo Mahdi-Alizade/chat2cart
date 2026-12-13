@@ -12,7 +12,7 @@ import telegram_bot
 import admin_panel
 import cart_reminder
 
-app = FastAPI(title="Chat2Cart Core API")
+app = FastAPI(title="Chat2Cart Multi-Tenant SaaS API")
 
 os.makedirs("frontend", exist_ok=True)
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
@@ -21,10 +21,30 @@ app.mount("/static", StaticFiles(directory="frontend"), name="static")
 class ChatMessageRequest(BaseModel):
     customer_id: str
     text: str
+    store_slug: str = "default"
 
 
-class AdminLoginRequest(BaseModel):
+class SellerRegisterRequest(BaseModel):
+    store_name: str
+    slug: str
+    owner_name: str = ""
+    email: str
     password: str
+    telegram_bot_token: str = ""
+    zarinpal_merchant_id: str = ""
+
+
+class SellerLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class StoreSettingsRequest(BaseModel):
+    store_name: str
+    telegram_bot_token: str = ""
+    zarinpal_merchant_id: str = ""
+    zarinpal_sandbox: bool = True
+    abandoned_cart_minutes: int = 30
 
 
 class NewProductRequest(BaseModel):
@@ -41,6 +61,7 @@ class UpdateStockRequest(BaseModel):
 
 
 class WebCheckoutRequest(BaseModel):
+    store_slug: str = "default"
     product_id: int
     quantity: int
     selected_color: str = ""
@@ -53,10 +74,8 @@ class WebCheckoutRequest(BaseModel):
     postal_code: str
 
 
-def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
-    badge_color = "#16a34a"
-    if not is_success:
-        badge_color = "#dc2626"
+def build_receipt_html(title, message, order_id="", ref_id="", store_slug="default", is_success=True):
+    badge_color = "#16a34a" if is_success else "#dc2626"
 
     extra_rows = ""
     if order_id != "":
@@ -64,7 +83,9 @@ def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
     if ref_id != "":
         extra_rows = extra_rows + f"<p><strong>کد پیگیری بانکی:</strong> {ref_id}</p>"
 
-    html_content = f"""
+    back_href = f"/s/{store_slug}" if store_slug and store_slug != "default" else "/"
+
+    return f"""
     <!DOCTYPE html>
     <html lang="fa" dir="rtl">
     <head>
@@ -121,20 +142,16 @@ def build_receipt_html(title, message, order_id="", ref_id="", is_success=True):
             <div class="status-dot">{title}</div>
             <p>{message}</p>
             {extra_rows}
-            <a href="/" class="back-btn">بازگشت به صفحه اصلی فروشگاه</a>
+            <a href="{back_href}" class="back-btn">بازگشت به فروشگاه</a>
         </div>
     </body>
     </html>
     """
-    return html_content
 
 
 @app.on_event("startup")
 def startup_event():
     database.init_db()
-    missing = config.check_missing_secrets()
-    if len(missing) > 0:
-        print("Warning: some env keys are not set yet:", missing)
 
 
 @app.get("/")
@@ -142,52 +159,133 @@ def serve_storefront_home():
     return FileResponse("frontend/index.html")
 
 
+@app.get("/s/{store_slug}")
+def serve_tenant_storefront(store_slug: str):
+    return FileResponse("frontend/index.html")
+
+
 @app.get("/health")
 def health_check():
-    res = {}
-    res["service"] = "chat2cart"
-    res["status"] = "running"
-    res["env"] = config.APP_ENV
-    res["zarinpal_sandbox"] = config.ZARINPAL_SANDBOX
-    return res
+    return {
+        "service": "chat2cart-saas",
+        "status": "running",
+        "env": config.APP_ENV
+    }
+
+
+@app.get("/api/stores")
+def list_public_stores():
+    stores = database.get_all_active_stores()
+    return {
+        "count": len(stores),
+        "stores": stores
+    }
+
+
+@app.get("/api/store-info")
+def get_public_store_info(store: str = "default"):
+    st = database.get_store_by_slug(store)
+    if st is None:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه مورد نظر یافت نشد."})
+
+    return {
+        "ok": True,
+        "store": {
+            "id": st["id"],
+            "slug": st["slug"],
+            "store_name": st["store_name"],
+            "owner_name": st["owner_name"]
+        }
+    }
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def seller_dashboard_page():
-    page_html = admin_panel.render_dashboard_html()
-    return HTMLResponse(content=page_html, status_code=200)
+    return HTMLResponse(content=admin_panel.render_dashboard_html(), status_code=200)
+
+
+@app.post("/admin/register")
+def seller_register(payload: SellerRegisterRequest):
+    ok, result = database.register_store(
+        store_name=payload.store_name,
+        raw_slug=payload.slug,
+        owner_name=payload.owner_name,
+        email=payload.email,
+        password=payload.password,
+        telegram_bot_token=payload.telegram_bot_token,
+        zarinpal_merchant_id=payload.zarinpal_merchant_id,
+        zarinpal_sandbox=1
+    )
+    if not ok:
+        return JSONResponse(status_code=400, content={"ok": False, "message": result})
+
+    return {
+        "ok": True,
+        "token": result["api_token"],
+        "slug": result["slug"],
+        "store_name": result["store_name"]
+    }
 
 
 @app.post("/admin/login")
-def admin_login(payload: AdminLoginRequest):
-    is_valid = admin_panel.check_admin_password(payload.password)
-    if is_valid:
-        return {"ok": True}
-    return JSONResponse(status_code=401, content={"ok": False, "message": "رمز عبور نامعتبر است"})
+def seller_login(payload: SellerLoginRequest):
+    store = database.authenticate_store(payload.email, payload.password)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "ایمیل یا رمز عبور نادرست است."})
+
+    return {
+        "ok": True,
+        "token": store["api_token"],
+        "slug": store["slug"],
+        "store_name": store["store_name"]
+    }
 
 
 @app.get("/admin/summary")
-def admin_summary(x_admin_password: str = Header(default="")):
-    if not admin_panel.check_admin_password(x_admin_password):
+def admin_summary(x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
         return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
 
-    summary_data = admin_panel.build_dashboard_summary()
+    summary_data = admin_panel.build_dashboard_summary(store)
     summary_data["ok"] = True
     return summary_data
 
 
-@app.post("/admin/run-reminders")
-def admin_run_reminders(x_admin_password: str = Header(default="")):
-    if not admin_panel.check_admin_password(x_admin_password):
+@app.put("/admin/settings")
+def admin_update_settings(payload: StoreSettingsRequest, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
         return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
 
-    sent_count = cart_reminder.check_and_send_abandoned_reminders()
+    updated = database.update_store_settings(
+        store_id=store["id"],
+        store_name=payload.store_name,
+        telegram_bot_token=payload.telegram_bot_token,
+        zarinpal_merchant_id=payload.zarinpal_merchant_id,
+        zarinpal_sandbox=payload.zarinpal_sandbox,
+        abandoned_cart_minutes=payload.abandoned_cart_minutes
+    )
+    if not updated:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "اطلاعات تنظیمات نامعتبر است."})
+
+    return {"ok": True}
+
+
+@app.post("/admin/run-reminders")
+def admin_run_reminders(x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    sent_count = cart_reminder.check_and_send_abandoned_reminders(target_store_id=store["id"])
     return {"ok": True, "sent_count": sent_count}
 
 
 @app.post("/admin/products")
-def admin_create_product(payload: NewProductRequest, x_admin_password: str = Header(default="")):
-    if not admin_panel.check_admin_password(x_admin_password):
+def admin_create_product(payload: NewProductRequest, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
         return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
 
     clean_name = payload.name.strip()
@@ -200,59 +298,62 @@ def admin_create_product(payload: NewProductRequest, x_admin_password: str = Hea
         stock=payload.stock,
         description=payload.description.strip(),
         colors=payload.colors.strip(),
-        sizes=payload.sizes.strip()
+        sizes=payload.sizes.strip(),
+        store_id=store["id"]
     )
     return {"ok": True, "product_id": created_id}
 
 
 @app.put("/admin/products/{product_id}/stock")
-def admin_update_stock(product_id: int, payload: UpdateStockRequest, x_admin_password: str = Header(default="")):
-    if not admin_panel.check_admin_password(x_admin_password):
+def admin_update_stock(product_id: int, payload: UpdateStockRequest, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
         return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
 
     if payload.stock < 0:
         return JSONResponse(status_code=400, content={"ok": False, "message": "موجودی نمی‌تواند منفی باشد"})
 
-    updated = database.update_product_stock(product_id, payload.stock)
+    updated = database.update_product_stock(product_id, payload.stock, store_id=store["id"])
     if updated:
         return {"ok": True}
     return JSONResponse(status_code=404, content={"ok": False, "message": "محصول یافت نشد"})
 
 
 @app.delete("/admin/products/{product_id}")
-def admin_delete_product(product_id: int, x_admin_password: str = Header(default="")):
-    if not admin_panel.check_admin_password(x_admin_password):
+def admin_delete_product(product_id: int, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
         return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
 
-    deleted = database.delete_product(product_id)
+    deleted = database.delete_product(product_id, store_id=store["id"])
     if deleted:
         return {"ok": True}
     return JSONResponse(status_code=404, content={"ok": False, "message": "محصول یافت نشد"})
 
 
 @app.get("/products")
-def list_store_products():
-    items = database.get_all_products()
-    response_data = {}
-    response_data["count"] = len(items)
-    response_data["items"] = items
-    return response_data
+def list_store_products(store: str = "default"):
+    st = database.get_store_by_slug(store)
+    if st is None:
+        return JSONResponse(status_code=404, content={"count": 0, "items": []})
 
-
-@app.get("/orders")
-def list_store_orders():
-    orders = database.get_all_orders()
-    response_data = {}
-    response_data["count"] = len(orders)
-    response_data["orders"] = orders
-    return response_data
+    items = database.get_all_products(store_id=st["id"])
+    return {
+        "count": len(items),
+        "store_name": st["store_name"],
+        "items": items
+    }
 
 
 @app.post("/api/web-checkout")
 def web_store_checkout(payload: WebCheckoutRequest):
-    product = database.get_product_by_id(payload.product_id)
+    store = database.get_store_by_slug(payload.store_slug)
+    if store is None:
+        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه مورد نظر یافت نشد."})
+
+    product = database.get_product_by_id(payload.product_id, store_id=store["id"])
     if product is None:
-        return JSONResponse(status_code=404, content={"ok": False, "message": "محصول انتخابی یافت نشد."})
+        return JSONResponse(status_code=404, content={"ok": False, "message": "محصول انتخابی در این فروشگاه یافت نشد."})
 
     if payload.quantity < 1 or payload.quantity > product["stock"]:
         return JSONResponse(
@@ -293,12 +394,19 @@ def web_store_checkout(payload: WebCheckoutRequest):
         province=province,
         city=city,
         shipping_address=address,
-        postal_code=valid_postal
+        postal_code=valid_postal,
+        store_id=store["id"]
     )
 
     callback_url = f"{config.BASE_URL}/payment/callback"
-    desc = f"سفارش وب #{order_id} - {product['name']} ({payload.quantity} عدد) - {rec_name}"
-    pay_res = zarinpal.create_payment_link(total_price, desc, callback_url)
+    desc = f"{store['store_name']} - سفارش وب #{order_id} - {product['name']}"
+    pay_res = zarinpal.create_payment_link(
+        amount_toman=total_price,
+        description=desc,
+        callback_url=callback_url,
+        merchant_id=store["zarinpal_merchant_id"],
+        is_sandbox=bool(store["zarinpal_sandbox"])
+    )
 
     if pay_res.get("ok") is True:
         auth_code = pay_res.get("authority", "")
@@ -331,17 +439,21 @@ def track_web_order(order_id: str = "", phone: str = ""):
     if order is None or order["phone_number"] != valid_phone:
         return JSONResponse(status_code=404, content={"ok": False, "message": "سفارشی با این مشخصات یافت نشد."})
 
+    store = database.get_store_by_id(order["store_id"])
+    is_sandbox = bool(store["zarinpal_sandbox"]) if store is not None else True
+
     product = database.get_product_by_id(order["product_id"])
     prod_name = product["name"] if product is not None else "محصول"
 
     pay_url = ""
     if order["status"] == "pending" and order["authority"] != "":
-        pay_url = cart_reminder.build_zarinpal_start_url(order["authority"])
+        pay_url = cart_reminder.build_zarinpal_start_url(order["authority"], is_sandbox=is_sandbox)
 
     return {
         "ok": True,
         "order": {
             "id": order["id"],
+            "store_name": store["store_name"] if store is not None else "فروشگاه",
             "product_name": prod_name,
             "quantity": order["quantity"],
             "selected_color": order["selected_color"],
@@ -356,15 +468,14 @@ def track_web_order(order_id: str = "", phone: str = ""):
 
 @app.post("/test-chat")
 def test_customer_chat(payload: ChatMessageRequest):
-    user_id = payload.customer_id
-    msg = payload.text
+    store = database.get_store_by_slug(payload.store_slug)
+    store_id = store["id"] if store is not None else 1
 
-    reply_text = sales_agent.process_customer_message(user_id, msg)
-
-    result = {}
-    result["customer_id"] = user_id
-    result["reply"] = reply_text
-    return result
+    reply_text = sales_agent.process_customer_message(payload.customer_id, payload.text, store_id=store_id)
+    return {
+        "customer_id": payload.customer_id,
+        "reply": reply_text
+    }
 
 
 @app.get("/payment/callback", response_class=HTMLResponse)
@@ -378,16 +489,28 @@ def zarinpal_callback(Authority: str = "", Status: str = ""):
         page = build_receipt_html("سفارش یافت نشد", "سفارشی با این کد پیگیری در سیستم ثبت نشده است.", is_success=False)
         return HTMLResponse(content=page, status_code=404)
 
+    store = database.get_store_by_id(order["store_id"])
+    store_slug = store["slug"] if store is not None else "default"
+    merchant_id = store["zarinpal_merchant_id"] if store is not None else ""
+    is_sandbox = bool(store["zarinpal_sandbox"]) if store is not None else True
+    bot_token = store["telegram_bot_token"] if store is not None else ""
+
     if Status != "OK":
         page = build_receipt_html(
             "پرداخت ناموفق",
             "پرداخت توسط کاربر لغو شد یا از سمت بانک تکمیل نگردید.",
             order_id=str(order["id"]),
+            store_slug=store_slug,
             is_success=False
         )
         return HTMLResponse(content=page, status_code=200)
 
-    verify_res = zarinpal.verify_payment(order["total_amount"], Authority)
+    verify_res = zarinpal.verify_payment(
+        amount_toman=order["total_amount"],
+        authority=Authority,
+        merchant_id=merchant_id,
+        is_sandbox=is_sandbox
+    )
     if verify_res.get("ok") is True:
         ref_id = str(verify_res.get("ref_id", ""))
         already_paid = (order["status"] == "paid")
@@ -398,20 +521,22 @@ def zarinpal_callback(Authority: str = "", Status: str = ""):
             raw_chat_id = cust_id.replace("tg_", "")
             if raw_chat_id.isdigit():
                 rec_name = order["recipient_name"]
+                store_title = store["store_name"] if store is not None else "فروشگاه"
                 tg_notice = (
-                    f"پرداخت سفارش #{order['id']} با موفقیت انجام شد!\n"
+                    f"پرداخت سفارش #{order['id']} در «{store_title}» با موفقیت انجام شد!\n"
                     f"گیرنده: {rec_name}\n"
                     f"مبلغ پرداختی: {order['total_amount']:,} تومان\n"
                     f"کد پیگیری بانکی: {ref_id}\n"
                     "سفارش شما در صف ارسال پستی قرار گرفت."
                 )
-                telegram_bot.send_telegram_message(int(raw_chat_id), tg_notice)
+                telegram_bot.send_telegram_message(int(raw_chat_id), tg_notice, bot_token=bot_token)
 
         page = build_receipt_html(
             "پرداخت موفق",
             "پرداخت شما با موفقیت تایید شد و موجودی انبار به‌روزرسانی گردید.",
             order_id=str(order["id"]),
             ref_id=ref_id,
+            store_slug=store_slug,
             is_success=True
         )
         return HTMLResponse(content=page, status_code=200)
@@ -420,6 +545,7 @@ def zarinpal_callback(Authority: str = "", Status: str = ""):
         "خطا در تایید پرداخت",
         "تایید تراکنش از سمت درگاه زرین‌پال انجام نشد.",
         order_id=str(order["id"]),
+        store_slug=store_slug,
         is_success=False
     )
     return HTMLResponse(content=page, status_code=200)
