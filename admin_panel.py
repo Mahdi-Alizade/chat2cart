@@ -1,3 +1,4 @@
+import datetime
 import database
 
 
@@ -5,18 +6,66 @@ def build_dashboard_summary(store):
     store_id = store["id"]
     products = database.get_all_products(store_id=store_id)
     orders = database.get_all_orders(store_id=store_id)
+    discounts = database.get_store_discount_codes(store_id=store_id)
+
+    now_utc = datetime.datetime.utcnow()
+    today_str = now_utc.strftime("%Y-%m-%d")
+
+    last_7_days_map = {}
+    day_labels_ordered = []
+    for offset in range(6, -1, -1):
+        d_str = (now_utc - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+        day_labels_ordered.append(d_str)
+        last_7_days_map[d_str] = {
+            "date": d_str,
+            "revenue": 0,
+            "orders_count": 0
+        }
 
     total_revenue = 0
+    today_revenue = 0
+    today_orders_count = 0
     paid_count = 0
+    total_discounts_granted = 0
+    telegram_revenue = 0
+    web_revenue = 0
+
+    product_sales_map = {}
     enriched_orders = []
 
     for ord_item in orders:
-        if ord_item["status"] == "paid":
-            total_revenue = total_revenue + ord_item["total_amount"]
-            paid_count = paid_count + 1
-
         prod_info = database.get_product_by_id(ord_item["product_id"], store_id=store_id)
         prod_title = prod_info["name"] if prod_info is not None else "محصول حذف‌شده"
+        created_date = str(ord_item["created_at"] or "")[:10]
+
+        if ord_item["status"] == "paid":
+            amount = ord_item["total_amount"]
+            disc_amt = ord_item["discount_amount"]
+            total_revenue = total_revenue + amount
+            total_discounts_granted = total_discounts_granted + disc_amt
+            paid_count = paid_count + 1
+
+            if created_date == today_str:
+                today_revenue = today_revenue + amount
+                today_orders_count = today_orders_count + 1
+
+            if created_date in last_7_days_map:
+                last_7_days_map[created_date]["revenue"] = last_7_days_map[created_date]["revenue"] + amount
+                last_7_days_map[created_date]["orders_count"] = last_7_days_map[created_date]["orders_count"] + 1
+
+            if str(ord_item["customer_id"]).startswith("tg_"):
+                telegram_revenue = telegram_revenue + amount
+            else:
+                web_revenue = web_revenue + amount
+
+            if prod_title not in product_sales_map:
+                product_sales_map[prod_title] = {
+                    "product_name": prod_title,
+                    "units_sold": 0,
+                    "revenue": 0
+                }
+            product_sales_map[prod_title]["units_sold"] = product_sales_map[prod_title]["units_sold"] + ord_item["quantity"]
+            product_sales_map[prod_title]["revenue"] = product_sales_map[prod_title]["revenue"] + amount
 
         enriched_orders.append({
             "id": ord_item["id"],
@@ -26,6 +75,8 @@ def build_dashboard_summary(store):
             "selected_color": ord_item["selected_color"],
             "selected_size": ord_item["selected_size"],
             "total_amount": ord_item["total_amount"],
+            "discount_code": ord_item["discount_code"],
+            "discount_amount": ord_item["discount_amount"],
             "status": ord_item["status"],
             "ref_id": ord_item["ref_id"],
             "recipient_name": ord_item["recipient_name"],
@@ -34,8 +85,20 @@ def build_dashboard_summary(store):
             "city": ord_item["city"],
             "shipping_address": ord_item["shipping_address"],
             "postal_code": ord_item["postal_code"],
+            "created_at": ord_item["created_at"],
             "reminder_sent": ord_item["reminder_sent"]
         })
+
+    avg_order_value = int(total_revenue / paid_count) if paid_count > 0 else 0
+    conversion_rate = round((paid_count / len(orders)) * 100, 1) if len(orders) > 0 else 0.0
+
+    top_products = sorted(
+        list(product_sales_map.values()),
+        key=lambda x: x["revenue"],
+        reverse=True
+    )[:5]
+
+    daily_sales = [last_7_days_map[d] for d in day_labels_ordered]
 
     return {
         "store": {
@@ -47,14 +110,27 @@ def build_dashboard_summary(store):
             "telegram_bot_token": store["telegram_bot_token"],
             "zarinpal_merchant_id": store["zarinpal_merchant_id"],
             "zarinpal_sandbox": store["zarinpal_sandbox"],
-            "abandoned_cart_minutes": store["abandoned_cart_minutes"]
+            "abandoned_cart_minutes": store["abandoned_cart_minutes"],
+            "welcome_message": store["welcome_message"]
         },
         "stats": {
             "total_revenue": total_revenue,
+            "today_revenue": today_revenue,
+            "today_orders_count": today_orders_count,
+            "avg_order_value": avg_order_value,
+            "conversion_rate": conversion_rate,
+            "total_discounts_granted": total_discounts_granted,
+            "telegram_revenue": telegram_revenue,
+            "web_revenue": web_revenue,
             "paid_orders_count": paid_count,
             "total_orders_count": len(orders),
             "total_products": len(products)
         },
+        "analytics": {
+            "daily_sales": daily_sales,
+            "top_products": top_products
+        },
+        "discounts": discounts,
         "products": products,
         "orders": enriched_orders
     }
@@ -134,7 +210,7 @@ def render_dashboard_html():
             color: #334155;
         }
         .container {
-            max-width: 1260px;
+            max-width: 1280px;
             margin: 0 auto;
             padding: 24px 16px;
         }
@@ -168,25 +244,30 @@ def render_dashboard_html():
         }
         .stats-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 16px;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 14px;
             margin-bottom: 24px;
         }
         .stat-box {
             background: #ffffff;
-            padding: 20px;
+            padding: 18px;
             border-radius: 12px;
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
         }
         .stat-label {
-            font-size: 13px;
+            font-size: 12px;
             color: #64748b;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
         }
         .stat-value {
-            font-size: 22px;
+            font-size: 20px;
             font-weight: bold;
             color: #0f172a;
+        }
+        .stat-sub {
+            font-size: 11px;
+            color: #16a34a;
+            margin-top: 4px;
         }
         .panel {
             background: #ffffff;
@@ -195,6 +276,20 @@ def render_dashboard_html():
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
             margin-bottom: 24px;
         }
+        .panel-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            border-bottom: 1px solid #e2e8f0;
+            padding-bottom: 12px;
+            margin-bottom: 18px;
+        }
+        .panel-header h2 {
+            margin: 0;
+            font-size: 16px;
+        }
         .panel h2 {
             margin-top: 0;
             font-size: 16px;
@@ -202,13 +297,76 @@ def render_dashboard_html():
             padding-bottom: 12px;
             margin-bottom: 18px;
         }
+        .analytics-grid {
+            display: grid;
+            grid-template-columns: 1.4fr 1fr;
+            gap: 20px;
+        }
+        @media (max-width: 820px) {
+            .analytics-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+        .chart-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 16px;
+        }
+        .chart-title {
+            font-size: 13px;
+            font-weight: bold;
+            margin: 0 0 12px 0;
+            color: #334155;
+        }
+        .bar-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 10px;
+            font-size: 12px;
+        }
+        .bar-date {
+            width: 82px;
+            direction: ltr;
+            text-align: left;
+            color: #475569;
+        }
+        .bar-track {
+            flex: 1;
+            background: #e2e8f0;
+            height: 12px;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+        .bar-fill {
+            background: #2563eb;
+            height: 100%;
+            border-radius: 6px;
+            transition: width 0.3s ease;
+        }
+        .bar-val {
+            width: 115px;
+            text-align: left;
+            font-weight: bold;
+        }
+        .channel-split {
+            display: flex;
+            justify-content: space-between;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin-bottom: 12px;
+            font-size: 12px;
+        }
         .form-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
             gap: 12px;
             margin-bottom: 16px;
         }
-        input, select {
+        input, select, textarea {
             width: 100%;
             padding: 10px 12px;
             border: 1px solid #cbd5e1;
@@ -216,6 +374,10 @@ def render_dashboard_html():
             font-family: Tahoma, sans-serif;
             font-size: 13px;
             background: #ffffff;
+        }
+        textarea {
+            resize: vertical;
+            min-height: 68px;
         }
         .ltr-input {
             direction: ltr;
@@ -291,6 +453,10 @@ def render_dashboard_html():
         .badge-pending {
             background-color: #fef3c7;
             color: #92400e;
+        }
+        .badge-inactive {
+            background-color: #fee2e2;
+            color: #991b1b;
         }
         .stock-control {
             display: flex;
@@ -403,25 +569,94 @@ def render_dashboard_html():
 
     <div class="stats-grid">
         <div class="stat-box">
-            <div class="stat-label">مجموع فروش موفق فروشگاه</div>
+            <div class="stat-label">مجموع فروش خالص موفق</div>
             <div class="stat-value" id="statRevenue">0 تومان</div>
+            <div class="stat-sub" id="statPaidRatio">0 سفارش پرداخت‌شده</div>
         </div>
         <div class="stat-box">
-            <div class="stat-label">سفارش‌های پرداخت‌شده</div>
-            <div class="stat-value" id="statPaidOrders">0</div>
+            <div class="stat-label">فروش امروز</div>
+            <div class="stat-value" id="statTodayRevenue">0 تومان</div>
+            <div class="stat-sub" id="statTodayCount">0 سفارش موفق امروز</div>
         </div>
         <div class="stat-box">
-            <div class="stat-label">کل سفارش‌های ثبت‌شده</div>
-            <div class="stat-value" id="statTotalOrders">0</div>
+            <div class="stat-label">میانگین مبلغ سبد خرید</div>
+            <div class="stat-value" id="statAvgOrder">0 تومان</div>
+            <div class="stat-sub" id="statConversion">نرخ تبدیل پرداخت: 0%</div>
         </div>
         <div class="stat-box">
-            <div class="stat-label">تنوع محصولات انبار</div>
-            <div class="stat-value" id="statProducts">0</div>
+            <div class="stat-label">مجموع تخفیف‌های اعمال‌شده</div>
+            <div class="stat-value" id="statDiscounts">0 تومان</div>
+            <div class="stat-sub" id="statProducts">0 محصول فعال در انبار</div>
         </div>
     </div>
 
+    <!-- بخش گزارش‌گیری دقیق فروش -->
     <div class="panel">
-        <h2>تنظیمات اختصاصی فروشگاه (ربات تلگرام و درگاه زرین‌پال)</h2>
+        <div class="panel-header">
+            <h2>گزارش‌گیری دقیق فروش و کانال‌های جذب مشتری</h2>
+            <button class="btn-secondary" onclick="exportOrdersCsv()">دانلود گزارش اکسل سفارش‌ها (CSV)</button>
+        </div>
+        <div class="analytics-grid">
+            <div class="chart-card">
+                <h3 class="chart-title">روند فروش ۷ روز اخیر (تومان)</h3>
+                <div id="dailySalesChart"></div>
+            </div>
+            <div class="chart-card">
+                <h3 class="chart-title">تفکیک کانال فروش و محصولات پرفروش</h3>
+                <div class="channel-split">
+                    <span>فروش ربات تلگرام: <strong id="statTgRevenue">0 تومان</strong></span>
+                    <span>فروش سایت: <strong id="statWebRevenue">0 تومان</strong></span>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>محصول پرفروش</th>
+                                <th>تعداد فروش</th>
+                                <th>درآمد (تومان)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="topProductsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- بخش مدیریت کدهای تخفیف -->
+    <div class="panel">
+        <h2>مدیریت کدهای تخفیف فروشگاه</h2>
+        <div class="form-grid">
+            <input type="text" id="discCode" class="ltr-input" placeholder="کد تخفیف (مثلا: OFF20)">
+            <select id="discType">
+                <option value="percent">تخفیف درصدی (%)</option>
+                <option value="fixed">مبلغ ثابت (تومان)</option>
+            </select>
+            <input type="number" id="discValue" min="1" placeholder="مقدار (مثلا: 20 یا 50000)">
+            <input type="number" id="discMaxUses" min="0" value="0" placeholder="سقف استفاده (0 = نامحدود)">
+        </div>
+        <button class="btn-primary" onclick="createDiscountCode()">ساخت کد تخفیف</button>
+        <div id="discountMsg" style="margin-top: 10px; font-size: 13px;"></div>
+
+        <div class="table-wrap" style="margin-top: 16px;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>کد تخفیف</th>
+                        <th>نوع و مقدار</th>
+                        <th>تعداد استفاده</th>
+                        <th>وضعیت</th>
+                        <th>عملیات</th>
+                    </tr>
+                </thead>
+                <tbody id="discountsTableBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- تنظیمات فروشگاه و پیام خوش‌آمدگویی -->
+    <div class="panel">
+        <h2>تنظیمات اختصاصی فروشگاه (ربات تلگرام، درگاه و پیام خوش‌آمدگویی)</h2>
         <div class="form-grid">
             <div>
                 <label class="sub-info">نام فروشگاه:</label>
@@ -447,10 +682,15 @@ def render_dashboard_html():
                 <input type="number" id="setAbandonedMinutes" min="1" value="30">
             </div>
         </div>
-        <button class="btn-primary" onclick="saveStoreSettings()">ذخیره تنظیمات اتصال</button>
+        <div style="margin-bottom: 14px;">
+            <label class="sub-info">پیام خوش‌آمدگویی اختصاصی (می‌توانید از {name} برای نام مشتری و {store} برای نام فروشگاه استفاده کنید):</label>
+            <textarea id="setWelcomeMsg" placeholder="مثلا: سلام {name} عزیز! به فروشگاه {store} خوش آمدید. ارسال تمام سفارش‌ها رایگان است."></textarea>
+        </div>
+        <button class="btn-primary" onclick="saveStoreSettings()">ذخیره تنظیمات اتصال و خوش‌آمدگویی</button>
         <div id="settingsMsg" style="margin-top: 10px; font-size: 13px;"></div>
     </div>
 
+    <!-- افزودن محصول -->
     <div class="panel">
         <h2>افزودن محصول جدید به این فروشگاه</h2>
         <div class="form-grid">
@@ -465,6 +705,7 @@ def render_dashboard_html():
         <div id="productMsg" style="margin-top: 10px; font-size: 13px;"></div>
     </div>
 
+    <!-- لیست محصولات -->
     <div class="panel">
         <h2>مدیریت محصولات، رنگ‌بندی و موجودی انبار</h2>
         <div class="table-wrap">
@@ -486,6 +727,7 @@ def render_dashboard_html():
         </div>
     </div>
 
+    <!-- لیست سفارش‌ها -->
     <div class="panel">
         <h2>سفارش‌ها و مشخصات ارسال مشتریان</h2>
         <div class="table-wrap">
@@ -496,7 +738,7 @@ def render_dashboard_html():
                         <th>محصول، رنگ و سایز</th>
                         <th>گیرنده و تماس</th>
                         <th>استان، شهر و آدرس پستی</th>
-                        <th>مبلغ کل (تومان)</th>
+                        <th>مبلغ و تخفیف</th>
                         <th>وضعیت پرداخت</th>
                         <th>کد پیگیری</th>
                     </tr>
@@ -508,6 +750,8 @@ def render_dashboard_html():
 </div>
 
 <script>
+    let cachedOrdersList = [];
+
     function getStoreToken() {
         return sessionStorage.getItem("c2c_store_token") || "";
     }
@@ -615,7 +859,8 @@ def render_dashboard_html():
             telegram_bot_token: document.getElementById("setTgToken").value.trim(),
             zarinpal_merchant_id: document.getElementById("setMerchantId").value.trim(),
             zarinpal_sandbox: document.getElementById("setSandboxMode").value === "1",
-            abandoned_cart_minutes: parseInt(document.getElementById("setAbandonedMinutes").value, 10) || 30
+            abandoned_cart_minutes: parseInt(document.getElementById("setAbandonedMinutes").value, 10) || 30,
+            welcome_message: document.getElementById("setWelcomeMsg").value.trim()
         };
 
         const response = await fetch("/admin/settings", {
@@ -630,11 +875,80 @@ def render_dashboard_html():
         const data = await response.json();
         if (response.ok && data.ok) {
             msgBox.style.color = "#16a34a";
-            msgBox.textContent = "تنظیمات فروشگاه ذخیره شد. ربات تلگرام تا ۱۰ ثانیه آینده به‌صورت خودکار متصل می‌شود.";
+            msgBox.textContent = "تنظیمات فروشگاه و پیام خوش‌آمدگویی با موفقیت ذخیره شد.";
             loadDashboardData();
         } else {
             msgBox.style.color = "#dc2626";
             msgBox.textContent = data.message || "خطا در ذخیره تنظیمات.";
+        }
+    }
+
+    async function createDiscountCode() {
+        const token = getStoreToken();
+        const msgBox = document.getElementById("discountMsg");
+        msgBox.textContent = "";
+
+        const codeVal = document.getElementById("discCode").value.trim();
+        const typeVal = document.getElementById("discType").value;
+        const amountVal = parseInt(document.getElementById("discValue").value, 10);
+        const maxUsesVal = parseInt(document.getElementById("discMaxUses").value, 10) || 0;
+
+        if (!codeVal || isNaN(amountVal) || amountVal <= 0) {
+            msgBox.style.color = "#dc2626";
+            msgBox.textContent = "لطفا کد تخفیف و مقدار معتبر وارد کنید.";
+            return;
+        }
+
+        const response = await fetch("/admin/discounts", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-Store-Token": token
+            },
+            body: JSON.stringify({
+                code: codeVal,
+                discount_type: typeVal,
+                discount_value: amountVal,
+                max_uses: maxUsesVal
+            })
+        });
+
+        const data = await response.json();
+        if (response.ok && data.ok) {
+            msgBox.style.color = "#16a34a";
+            msgBox.textContent = "کد تخفیف با موفقیت ساخته شد.";
+            document.getElementById("discCode").value = "";
+            document.getElementById("discValue").value = "";
+            document.getElementById("discMaxUses").value = "0";
+            loadDashboardData();
+        } else {
+            msgBox.style.color = "#dc2626";
+            msgBox.textContent = data.message || "خطا در ساخت کد تخفیف.";
+        }
+    }
+
+    async function toggleDiscount(codeId) {
+        const token = getStoreToken();
+        const response = await fetch("/admin/discounts/" + codeId + "/toggle", {
+            method: "PUT",
+            headers: { "X-Store-Token": token }
+        });
+        if (response.ok) {
+            loadDashboardData();
+        }
+    }
+
+    async function deleteDiscount(codeId) {
+        const token = getStoreToken();
+        if (!confirm("این کد تخفیف حذف شود؟")) {
+            return;
+        }
+        const response = await fetch("/admin/discounts/" + codeId, {
+            method: "DELETE",
+            headers: { "X-Store-Token": token }
+        });
+        if (response.ok) {
+            loadDashboardData();
         }
     }
 
@@ -650,6 +964,51 @@ def render_dashboard_html():
             alert("تعداد پیام یادآوری ارسال‌شده برای مشتریان این فروشگاه: " + resData.sent_count);
             loadDashboardData();
         }
+    }
+
+    function exportOrdersCsv() {
+        if (!cachedOrdersList || cachedOrdersList.length === 0) {
+            alert("سفارشی برای دانلود وجود ندارد.");
+            return;
+        }
+
+        const headers = [
+            "شماره سفارش", "محصول", "تعداد", "رنگ", "سایز", "مبلغ پرداختی",
+            "کد تخفیف", "مبلغ تخفیف", "وضعیت", "کد پیگیری", "گیرنده",
+            "موبایل", "استان", "شهر", "آدرس", "کد پستی", "تاریخ ثبت"
+        ];
+
+        const rows = [headers.join(",")];
+        cachedOrdersList.forEach(function (o) {
+            const statusLabel = o.status === "paid" ? "پرداخت شده" : "در انتظار پرداخت";
+            const cols = [
+                o.id,
+                '"' + String(o.product_name || "").replace(/"/g, '""') + '"',
+                o.quantity,
+                '"' + String(o.selected_color || "-") + '"',
+                '"' + String(o.selected_size || "-") + '"',
+                o.total_amount,
+                '"' + String(o.discount_code || "-") + '"',
+                o.discount_amount || 0,
+                '"' + statusLabel + '"',
+                '"' + String(o.ref_id || "-") + '"',
+                '"' + String(o.recipient_name || "").replace(/"/g, '""') + '"',
+                '"' + String(o.phone_number || "") + '"',
+                '"' + String(o.province || "") + '"',
+                '"' + String(o.city || "") + '"',
+                '"' + String(o.shipping_address || "").replace(/"/g, '""') + '"',
+                '"' + String(o.postal_code || "") + '"',
+                '"' + String(o.created_at || "") + '"'
+            ];
+            rows.push(cols.join(","));
+        });
+
+        const csvContent = "\uFEFF" + rows.join("\n");
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "chat2cart_orders_report.csv";
+        link.click();
     }
 
     async function loadDashboardData() {
@@ -670,6 +1029,8 @@ def render_dashboard_html():
 
         const data = await response.json();
         const st = data.store;
+        const stats = data.stats;
+        cachedOrdersList = data.orders || [];
 
         document.getElementById("topbarStoreName").textContent = "داشبورد مدیریت: " + st.store_name;
         const storeUrl = "/s/" + st.slug;
@@ -682,14 +1043,101 @@ def render_dashboard_html():
         document.getElementById("setMerchantId").value = st.zarinpal_merchant_id || "";
         document.getElementById("setSandboxMode").value = st.zarinpal_sandbox === 1 ? "1" : "0";
         document.getElementById("setAbandonedMinutes").value = st.abandoned_cart_minutes || 30;
+        document.getElementById("setWelcomeMsg").value = st.welcome_message || "";
 
-        document.getElementById("statRevenue").textContent = Number(data.stats.total_revenue).toLocaleString() + " تومان";
-        document.getElementById("statPaidOrders").textContent = data.stats.paid_orders_count;
-        document.getElementById("statTotalOrders").textContent = data.stats.total_orders_count;
-        document.getElementById("statProducts").textContent = data.stats.total_products;
+        document.getElementById("statRevenue").textContent = Number(stats.total_revenue).toLocaleString() + " تومان";
+        document.getElementById("statPaidRatio").textContent = stats.paid_orders_count + " پرداخت‌شده از " + stats.total_orders_count + " سفارش";
+        document.getElementById("statTodayRevenue").textContent = Number(stats.today_revenue).toLocaleString() + " تومان";
+        document.getElementById("statTodayCount").textContent = stats.today_orders_count + " سفارش موفق امروز";
+        document.getElementById("statAvgOrder").textContent = Number(stats.avg_order_value).toLocaleString() + " تومان";
+        document.getElementById("statConversion").textContent = "نرخ تبدیل پرداخت: " + stats.conversion_rate + "%";
+        document.getElementById("statDiscounts").textContent = Number(stats.total_discounts_granted).toLocaleString() + " تومان";
+        document.getElementById("statProducts").textContent = stats.total_products + " محصول ثبت‌شده";
 
-        renderProductsTable(data.products);
-        renderOrdersTable(data.orders);
+        document.getElementById("statTgRevenue").textContent = Number(stats.telegram_revenue).toLocaleString() + " تومان";
+        document.getElementById("statWebRevenue").textContent = Number(stats.web_revenue).toLocaleString() + " تومان";
+
+        renderDailySalesChart(data.analytics.daily_sales || []);
+        renderTopProductsTable(data.analytics.top_products || []);
+        renderDiscountsTable(data.discounts || []);
+        renderProductsTable(data.products || []);
+        renderOrdersTable(cachedOrdersList);
+    }
+
+    function renderDailySalesChart(dailyList) {
+        const container = document.getElementById("dailySalesChart");
+        container.innerHTML = "";
+
+        let maxRev = 0;
+        dailyList.forEach(function (d) {
+            if (d.revenue > maxRev) {
+                maxRev = d.revenue;
+            }
+        });
+
+        dailyList.forEach(function (item) {
+            const pct = maxRev > 0 ? Math.round((item.revenue / maxRev) * 100) : 0;
+            const row = document.createElement("div");
+            row.className = "bar-row";
+            row.innerHTML =
+                "<span class='bar-date'>" + item.date + "</span>" +
+                "<div class='bar-track'><div class='bar-fill' style='width: " + pct + "%;'></div></div>" +
+                "<span class='bar-val'>" + Number(item.revenue).toLocaleString() + " ت</span>";
+            container.appendChild(row);
+        });
+    }
+
+    function renderTopProductsTable(topList) {
+        const tbody = document.getElementById("topProductsBody");
+        tbody.innerHTML = "";
+
+        if (topList.length === 0) {
+            tbody.innerHTML = "<tr><td colspan='3' style='color:#64748b;'>هنوز فروش موفقی ثبت نشده است.</td></tr>";
+            return;
+        }
+
+        topList.forEach(function (tp) {
+            const tr = document.createElement("tr");
+            tr.innerHTML =
+                "<td><strong>" + tp.product_name + "</strong></td>" +
+                "<td>" + tp.units_sold + " عدد</td>" +
+                "<td>" + Number(tp.revenue).toLocaleString() + "</td>";
+            tbody.appendChild(tr);
+        });
+    }
+
+    function renderDiscountsTable(discounts) {
+        const tbody = document.getElementById("discountsTableBody");
+        tbody.innerHTML = "";
+
+        if (discounts.length === 0) {
+            tbody.innerHTML = "<tr><td colspan='5' style='color:#64748b;'>هیچ کد تخفیفی ساخته نشده است.</td></tr>";
+            return;
+        }
+
+        discounts.forEach(function (d) {
+            const valLabel = d.discount_type === "percent"
+                ? d.discount_value + " درصد"
+                : Number(d.discount_value).toLocaleString() + " تومان";
+            const usageLabel = d.max_uses > 0
+                ? d.used_count + " از " + d.max_uses
+                : d.used_count + " (نامحدود)";
+            const statusBadge = d.is_active === 1
+                ? "<span class='badge badge-paid'>فعال</span>"
+                : "<span class='badge badge-inactive'>غیرفعال</span>";
+
+            const tr = document.createElement("tr");
+            tr.innerHTML =
+                "<td><strong style='direction:ltr; display:inline-block;'>" + d.code + "</strong></td>" +
+                "<td>" + valLabel + "</td>" +
+                "<td>" + usageLabel + "</td>" +
+                "<td>" + statusBadge + "</td>" +
+                "<td style='display:flex; gap:6px;'>" +
+                    "<button class='btn-secondary' style='padding:6px 10px; font-size:12px;' onclick='toggleDiscount(" + d.id + ")'>تغییر وضعیت</button>" +
+                    "<button class='btn-danger' onclick='deleteDiscount(" + d.id + ")'>حذف</button>" +
+                "</td>";
+            tbody.appendChild(tr);
+        });
     }
 
     function renderProductsTable(products) {
@@ -730,6 +1178,11 @@ def render_dashboard_html():
                 badgeHtml = badgeHtml + "<span class='sub-info'>یادآوری تلگرام ارسال شد</span>";
             }
 
+            let discountSub = "";
+            if (o.discount_code && o.discount_amount > 0) {
+                discountSub = "<span class='sub-info' style='color:#16a34a;'>کد " + o.discount_code + " (" + Number(o.discount_amount).toLocaleString() + "-)</span>";
+            }
+
             const tr = document.createElement("tr");
             tr.innerHTML =
                 "<td>#" + o.id + "<span class='sub-info'>" + o.customer_id + "</span></td>" +
@@ -741,7 +1194,7 @@ def render_dashboard_html():
                     "<span class='sub-info'>" + (o.shipping_address || "-") + "</span>" +
                     "<span class='sub-info'>کد پستی: " + (o.postal_code || "-") + "</span>" +
                 "</td>" +
-                "<td>" + Number(o.total_amount).toLocaleString() + "</td>" +
+                "<td><strong>" + Number(o.total_amount).toLocaleString() + " تومان</strong>" + discountSub + "</td>" +
                 "<td>" + badgeHtml + "</td>" +
                 "<td>" + (o.ref_id || "-") + "</td>";
             tbody.appendChild(tr);
