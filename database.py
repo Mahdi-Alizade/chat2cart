@@ -470,6 +470,45 @@ def set_order_authority(order_id, authority):
     conn.close()
 
 
+def get_order_by_id(order_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
+               selected_color, selected_size, recipient_name, phone_number, province, city,
+               shipping_address, postal_code
+        FROM orders
+        WHERE id = ?
+        """,
+        (order_id,)
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return None
+
+    order_data = {}
+    order_data["id"] = row[0]
+    order_data["customer_id"] = row[1]
+    order_data["product_id"] = row[2]
+    order_data["quantity"] = row[3]
+    order_data["total_amount"] = row[4]
+    order_data["status"] = row[5]
+    order_data["authority"] = row[6] or ""
+    order_data["ref_id"] = row[7] or ""
+    order_data["selected_color"] = row[8] or ""
+    order_data["selected_size"] = row[9] or ""
+    order_data["recipient_name"] = row[10] or ""
+    order_data["phone_number"] = row[11] or ""
+    order_data["province"] = row[12] or ""
+    order_data["city"] = row[13] or ""
+    order_data["shipping_address"] = row[14] or ""
+    order_data["postal_code"] = row[15] or ""
+    return order_data
+
+
 def get_order_by_authority(authority):
     conn = get_connection()
     cursor = conn.cursor()
