@@ -395,9 +395,15 @@ def handle_single_update(update_item, store_id, bot_token):
         store = database.get_store_by_id(store_id)
         store_title = store["store_name"] if store is not None else "فروشگاه"
         first_name = chat_obj.get("first_name", "دوست عزیز")
+        custom_welcome = str(store.get("welcome_message", "")).strip() if store is not None else ""
+
+        if custom_welcome != "":
+            intro_line = custom_welcome.replace("{name}", first_name).replace("{store}", store_title)
+        else:
+            intro_line = f"سلام {first_name}!\nبه ربات «{store_title}» خوش آمدید."
+
         welcome_text = (
-            f"سلام {first_name}!\n"
-            f"به ربات «{store_title}» خوش آمدید.\n\n"
+            f"{intro_line}\n\n"
             "دستورات سریع:\n"
             "/buy - شروع خرید و انتخاب محصول\n"
             "/orders - پیگیری سفارش‌های شما\n\n"
