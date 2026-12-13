@@ -68,6 +68,26 @@ def init_db():
             zarinpal_sandbox INTEGER DEFAULT 1,
             abandoned_cart_minutes INTEGER DEFAULT 30,
             is_active INTEGER DEFAULT 1,
+            created_at TEXT,
+            welcome_message TEXT
+        )
+    """)
+
+    try:
+        cursor.execute("ALTER TABLE stores ADD COLUMN welcome_message TEXT")
+    except sqlite3.OperationalError:
+        pass
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS discount_codes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            store_id INTEGER NOT NULL,
+            code TEXT NOT NULL,
+            discount_type TEXT NOT NULL,
+            discount_value INTEGER NOT NULL,
+            max_uses INTEGER DEFAULT 0,
+            used_count INTEGER DEFAULT 0,
+            is_active INTEGER DEFAULT 1,
             created_at TEXT
         )
     """)
@@ -116,7 +136,9 @@ def init_db():
             shipping_address TEXT,
             postal_code TEXT,
             created_at TEXT,
-            reminder_sent INTEGER DEFAULT 0
+            reminder_sent INTEGER DEFAULT 0,
+            discount_code TEXT,
+            discount_amount INTEGER DEFAULT 0
         )
     """)
 
@@ -132,7 +154,9 @@ def init_db():
         "ALTER TABLE orders ADD COLUMN shipping_address TEXT",
         "ALTER TABLE orders ADD COLUMN postal_code TEXT",
         "ALTER TABLE orders ADD COLUMN created_at TEXT",
-        "ALTER TABLE orders ADD COLUMN reminder_sent INTEGER DEFAULT 0"
+        "ALTER TABLE orders ADD COLUMN reminder_sent INTEGER DEFAULT 0",
+        "ALTER TABLE orders ADD COLUMN discount_code TEXT",
+        "ALTER TABLE orders ADD COLUMN discount_amount INTEGER DEFAULT 0"
     ]
     for alter_sql in order_migrations:
         try:
@@ -147,6 +171,9 @@ def init_db():
     )
     cursor.execute(
         "UPDATE orders SET reminder_sent = 0 WHERE reminder_sent IS NULL"
+    )
+    cursor.execute(
+        "UPDATE orders SET discount_amount = 0 WHERE discount_amount IS NULL"
     )
 
     cursor.execute("""
@@ -179,9 +206,21 @@ def init_db():
             city TEXT,
             shipping_address TEXT,
             postal_code TEXT,
+            discount_code TEXT,
+            discount_amount INTEGER DEFAULT 0,
             PRIMARY KEY (store_id, customer_id)
         )
     """)
+
+    session_migrations = [
+        "ALTER TABLE store_checkout_sessions ADD COLUMN discount_code TEXT",
+        "ALTER TABLE store_checkout_sessions ADD COLUMN discount_amount INTEGER DEFAULT 0"
+    ]
+    for sess_sql in session_migrations:
+        try:
+            cursor.execute(sess_sql)
+        except sqlite3.OperationalError:
+            pass
 
     cursor.execute("SELECT COUNT(*) FROM stores")
     store_count = cursor.fetchone()[0]
@@ -197,8 +236,8 @@ def init_db():
             INSERT INTO stores (
                 slug, store_name, owner_name, email, password_hash, api_token,
                 telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-                abandoned_cart_minutes, is_active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                abandoned_cart_minutes, is_active, created_at, welcome_message
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "default",
@@ -212,7 +251,8 @@ def init_db():
                 default_sandbox,
                 default_abandoned,
                 1,
-                now_utc_str
+                now_utc_str,
+                ""
             )
         )
 
@@ -254,7 +294,8 @@ def row_to_store_dict(row):
         "zarinpal_sandbox": row[9] if row[9] is not None else 1,
         "abandoned_cart_minutes": row[10] if row[10] is not None else 30,
         "is_active": row[11] if row[11] is not None else 1,
-        "created_at": row[12] or ""
+        "created_at": row[12] or "",
+        "welcome_message": row[13] or ""
     }
 
 
@@ -295,8 +336,8 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
         INSERT INTO stores (
             slug, store_name, owner_name, email, password_hash, api_token,
             telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-            abandoned_cart_minutes, is_active, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            abandoned_cart_minutes, is_active, created_at, welcome_message
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_slug,
@@ -310,7 +351,8 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
             sandbox_int,
             30,
             1,
-            now_str
+            now_str,
+            ""
         )
     )
     new_store_id = cursor.lastrowid
@@ -329,7 +371,7 @@ def authenticate_store(email, password):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at
+               abandoned_cart_minutes, is_active, created_at, welcome_message
         FROM stores
         WHERE email = ?
         """,
@@ -357,7 +399,7 @@ def get_store_by_token(api_token):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at
+               abandoned_cart_minutes, is_active, created_at, welcome_message
         FROM stores
         WHERE api_token = ? AND is_active = 1
         """,
@@ -375,7 +417,7 @@ def get_store_by_id(store_id):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at
+               abandoned_cart_minutes, is_active, created_at, welcome_message
         FROM stores
         WHERE id = ?
         """,
@@ -397,7 +439,7 @@ def get_store_by_slug(slug):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at
+               abandoned_cart_minutes, is_active, created_at, welcome_message
         FROM stores
         WHERE slug = ? AND is_active = 1
         """,
@@ -442,7 +484,7 @@ def get_all_stores_internal():
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at
+               abandoned_cart_minutes, is_active, created_at, welcome_message
         FROM stores
         ORDER BY id ASC
         """
@@ -456,7 +498,15 @@ def get_all_stores_internal():
     return result
 
 
-def update_store_settings(store_id, store_name, telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox, abandoned_cart_minutes):
+def update_store_settings(
+    store_id,
+    store_name,
+    telegram_bot_token,
+    zarinpal_merchant_id,
+    zarinpal_sandbox,
+    abandoned_cart_minutes,
+    welcome_message=""
+):
     clean_name = store_name.strip()
     if clean_name == "":
         return False
@@ -473,7 +523,8 @@ def update_store_settings(store_id, store_name, telegram_bot_token, zarinpal_mer
             telegram_bot_token = ?,
             zarinpal_merchant_id = ?,
             zarinpal_sandbox = ?,
-            abandoned_cart_minutes = ?
+            abandoned_cart_minutes = ?,
+            welcome_message = ?
         WHERE id = ?
         """,
         (
@@ -482,6 +533,7 @@ def update_store_settings(store_id, store_name, telegram_bot_token, zarinpal_mer
             zarinpal_merchant_id.strip(),
             sandbox_int,
             minutes_val,
+            str(welcome_message or "").strip(),
             store_id
         )
     )
@@ -490,6 +542,168 @@ def update_store_settings(store_id, store_name, telegram_bot_token, zarinpal_mer
     conn.close()
     return updated > 0
 
+
+# --- Discount Codes Management ---
+
+def create_discount_code(store_id, raw_code, discount_type, discount_value, max_uses=0):
+    clean_code = re.sub(r"[^A-Za-z0-9_\-]", "", str(raw_code or "").strip()).upper()
+    if len(clean_code) < 2 or len(clean_code) > 25:
+        return False, "کد تخفیف باید بین ۲ تا ۲۵ کاراکتر انگلیسی یا عدد باشد."
+
+    if discount_type not in ("percent", "fixed"):
+        return False, "نوع تخفیف نامعتبر است."
+
+    if discount_value <= 0:
+        return False, "مقدار تخفیف باید بزرگ‌تر از صفر باشد."
+
+    if discount_type == "percent" and discount_value > 100:
+        return False, "تخفیف درصدی نمی‌تواند بیشتر از ۱۰۰ درصد باشد."
+
+    safe_max = max_uses if max_uses > 0 else 0
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id FROM discount_codes WHERE store_id = ? AND code = ?",
+        (store_id, clean_code)
+    )
+    if cursor.fetchone() is not None:
+        conn.close()
+        return False, "این کد تخفیف قبلاً در فروشگاه شما ثبت شده است."
+
+    now_str = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute(
+        """
+        INSERT INTO discount_codes (
+            store_id, code, discount_type, discount_value, max_uses, used_count, is_active, created_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 1, ?)
+        """,
+        (store_id, clean_code, discount_type, discount_value, safe_max, now_str)
+    )
+    new_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return True, new_id
+
+
+def get_store_discount_codes(store_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, code, discount_type, discount_value, max_uses, used_count, is_active, created_at
+        FROM discount_codes
+        WHERE store_id = ?
+        ORDER BY id DESC
+        """,
+        (store_id,)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    codes = []
+    for r in rows:
+        codes.append({
+            "id": r[0],
+            "code": r[1],
+            "discount_type": r[2],
+            "discount_value": r[3],
+            "max_uses": r[4],
+            "used_count": r[5],
+            "is_active": r[6],
+            "created_at": r[7] or ""
+        })
+    return codes
+
+
+def toggle_discount_code(code_id, store_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT is_active FROM discount_codes WHERE id = ? AND store_id = ?",
+        (code_id, store_id)
+    )
+    row = cursor.fetchone()
+    if row is None:
+        conn.close()
+        return False
+
+    new_status = 0 if row[0] == 1 else 1
+    cursor.execute(
+        "UPDATE discount_codes SET is_active = ? WHERE id = ? AND store_id = ?",
+        (new_status, code_id, store_id)
+    )
+    conn.commit()
+    conn.close()
+    return True
+
+
+def delete_discount_code(code_id, store_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM discount_codes WHERE id = ? AND store_id = ?",
+        (code_id, store_id)
+    )
+    deleted = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return deleted > 0
+
+
+def validate_discount_code(store_id, raw_code, subtotal_amount):
+    clean_code = str(raw_code or "").strip().upper()
+    if clean_code == "":
+        return {"ok": False, "message": "کد تخفیف وارد نشده است."}
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, code, discount_type, discount_value, max_uses, used_count, is_active
+        FROM discount_codes
+        WHERE store_id = ? AND code = ?
+        """,
+        (store_id, clean_code)
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    if row is None:
+        return {"ok": False, "message": "کد تخفیف وارد شده معتبر نیست."}
+
+    if row[6] != 1:
+        return {"ok": False, "message": "این کد تخفیف غیرفعال شده است."}
+
+    max_uses = row[4]
+    used_count = row[5]
+    if max_uses > 0 and used_count >= max_uses:
+        return {"ok": False, "message": "ظرفیت استفاده از این کد تخفیف به پایان رسیده است."}
+
+    disc_type = row[2]
+    disc_val = row[3]
+
+    if disc_type == "percent":
+        raw_discount = int((subtotal_amount * disc_val) / 100)
+    else:
+        raw_discount = int(disc_val)
+
+    min_payable = 1000 if subtotal_amount > 1000 else subtotal_amount
+    max_allowed_discount = max(0, subtotal_amount - min_payable)
+    applied_discount = min(raw_discount, max_allowed_discount)
+    final_amount = subtotal_amount - applied_discount
+
+    return {
+        "ok": True,
+        "code": row[1],
+        "discount_type": disc_type,
+        "discount_value": disc_val,
+        "discount_amount": applied_discount,
+        "final_amount": final_amount
+    }
+
+
+# --- Products Management ---
 
 def get_all_products(store_id=1):
     conn = get_connection()
@@ -610,6 +824,8 @@ def delete_product(product_id, store_id=None):
     return deleted_rows > 0
 
 
+# --- Chat & Checkout Sessions ---
+
 def save_chat_message(customer_id, role, message_text, store_id=1):
     conn = get_connection()
     cursor = conn.cursor()
@@ -647,7 +863,8 @@ def get_checkout_session(customer_id, store_id=1):
     cursor.execute(
         """
         SELECT customer_id, product_id, quantity, step, selected_color, selected_size,
-               recipient_name, phone_number, province, city, shipping_address, postal_code, store_id
+               recipient_name, phone_number, province, city, shipping_address, postal_code,
+               store_id, discount_code, discount_amount
         FROM store_checkout_sessions
         WHERE store_id = ? AND customer_id = ?
         """,
@@ -672,7 +889,9 @@ def get_checkout_session(customer_id, store_id=1):
         "city": row[9] or "",
         "shipping_address": row[10] or "",
         "postal_code": row[11] or "",
-        "store_id": row[12]
+        "store_id": row[12],
+        "discount_code": row[13] or "",
+        "discount_amount": row[14] or 0
     }
 
 
@@ -687,10 +906,11 @@ def start_checkout_session(customer_id, product_id, quantity=1, initial_step="as
         """
         INSERT INTO store_checkout_sessions (
             store_id, customer_id, product_id, quantity, step, selected_color, selected_size,
-            recipient_name, phone_number, province, city, shipping_address, postal_code
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            recipient_name, phone_number, province, city, shipping_address, postal_code,
+            discount_code, discount_amount
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (store_id, customer_id, product_id, quantity, initial_step, "", "", "", "", "", "", "", "")
+        (store_id, customer_id, product_id, quantity, initial_step, "", "", "", "", "", "", "", "", "", 0)
     )
     conn.commit()
     conn.close()
@@ -706,7 +926,9 @@ def update_checkout_step(customer_id, next_step, field_name, field_value, store_
         "province": field_value,
         "city": field_value,
         "shipping_address": field_value,
-        "postal_code": field_value
+        "postal_code": field_value,
+        "discount_code": field_value,
+        "discount_amount": int(field_value) if field_name == "discount_amount" else field_value
     }
     if field_name not in allowed_fields:
         return
@@ -730,6 +952,8 @@ def clear_checkout_session(customer_id, store_id=1):
     conn.close()
 
 
+# --- Orders Management ---
+
 def create_order(
     customer_id,
     product_id,
@@ -743,7 +967,9 @@ def create_order(
     city="",
     shipping_address="",
     postal_code="",
-    store_id=1
+    store_id=1,
+    discount_code="",
+    discount_amount=0
 ):
     conn = get_connection()
     cursor = conn.cursor()
@@ -753,8 +979,9 @@ def create_order(
         INSERT INTO orders (
             store_id, customer_id, product_id, quantity, total_amount, status,
             selected_color, selected_size, recipient_name, phone_number,
-            province, city, shipping_address, postal_code, created_at, reminder_sent
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            province, city, shipping_address, postal_code, created_at, reminder_sent,
+            discount_code, discount_amount
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             store_id,
@@ -772,7 +999,9 @@ def create_order(
             shipping_address,
             postal_code,
             created_time,
-            0
+            0,
+            discount_code,
+            discount_amount
         )
     )
     new_order_id = cursor.lastrowid
@@ -799,7 +1028,7 @@ def get_order_by_id(order_id):
         """
         SELECT id, store_id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
-               shipping_address, postal_code
+               shipping_address, postal_code, discount_code, discount_amount
         FROM orders
         WHERE id = ?
         """,
@@ -828,7 +1057,9 @@ def get_order_by_id(order_id):
         "province": row[13] or "",
         "city": row[14] or "",
         "shipping_address": row[15] or "",
-        "postal_code": row[16] or ""
+        "postal_code": row[16] or "",
+        "discount_code": row[17] or "",
+        "discount_amount": row[18] or 0
     }
 
 
@@ -839,7 +1070,7 @@ def get_order_by_authority(authority):
         """
         SELECT id, store_id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
-               shipping_address, postal_code
+               shipping_address, postal_code, discount_code, discount_amount
         FROM orders
         WHERE authority = ?
         """,
@@ -868,7 +1099,9 @@ def get_order_by_authority(authority):
         "province": row[13] or "",
         "city": row[14] or "",
         "shipping_address": row[15] or "",
-        "postal_code": row[16] or ""
+        "postal_code": row[16] or "",
+        "discount_code": row[17] or "",
+        "discount_amount": row[18] or 0
     }
 
 
@@ -877,7 +1110,7 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
     cursor = conn.cursor()
 
     cursor.execute(
-        "SELECT product_id, quantity, status FROM orders WHERE id = ?",
+        "SELECT store_id, product_id, quantity, status, discount_code FROM orders WHERE id = ?",
         (order_id,)
     )
     row = cursor.fetchone()
@@ -886,9 +1119,11 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
         conn.close()
         return False
 
-    prod_id = row[0]
-    qty = row[1]
-    current_status = row[2]
+    st_id = row[0] or 1
+    prod_id = row[1]
+    qty = row[2]
+    current_status = row[3]
+    disc_code = row[4] or ""
 
     if current_status == "paid":
         conn.close()
@@ -903,6 +1138,12 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
         "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
         (qty, prod_id, qty)
     )
+
+    if disc_code != "":
+        cursor.execute(
+            "UPDATE discount_codes SET used_count = used_count + 1 WHERE store_id = ? AND code = ?",
+            (st_id, disc_code)
+        )
 
     conn.commit()
     conn.close()
@@ -965,7 +1206,7 @@ def get_all_orders(store_id=1):
         """
         SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
-               shipping_address, postal_code, created_at, reminder_sent
+               shipping_address, postal_code, created_at, reminder_sent, discount_code, discount_amount
         FROM orders
         WHERE store_id = ?
         ORDER BY id DESC
@@ -995,7 +1236,9 @@ def get_all_orders(store_id=1):
             "shipping_address": r[14] or "",
             "postal_code": r[15] or "",
             "created_at": r[16] or "",
-            "reminder_sent": r[17] or 0
+            "reminder_sent": r[17] or 0,
+            "discount_code": r[18] or "",
+            "discount_amount": r[19] or 0
         })
 
     return orders_list
