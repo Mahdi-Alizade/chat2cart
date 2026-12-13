@@ -3,6 +3,22 @@ let selectedProduct = null;
 let selectedColor = "";
 let selectedSize = "";
 
+function getActiveStoreSlug() {
+    const path = window.location.pathname || "/";
+    if (path.startsWith("/s/")) {
+        const slugPart = path.replace("/s/", "").split("/")[0].trim();
+        if (slugPart !== "") {
+            return slugPart;
+        }
+    }
+    const params = new URLSearchParams(window.location.search);
+    const querySlug = params.get("store");
+    if (querySlug && querySlug.trim() !== "") {
+        return querySlug.trim();
+    }
+    return "default";
+}
+
 function normalizeDigits(rawText) {
     const map = {
         "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
@@ -26,10 +42,55 @@ function getWebCustomerId() {
     return cid;
 }
 
+async function loadStoreDirectory() {
+    const container = document.getElementById("storesDirectory");
+    const currentSlug = getActiveStoreSlug();
+
+    try {
+        const res = await fetch("/api/stores");
+        const data = await res.json();
+        const stores = data.stores || [];
+        container.innerHTML = "";
+
+        stores.forEach(function (st) {
+            const link = document.createElement("a");
+            link.href = st.slug === "default" ? "/" : "/s/" + st.slug;
+            link.className = "store-pill" + (st.slug === currentSlug ? " active" : "");
+            link.textContent = st.store_name;
+            container.appendChild(link);
+        });
+    } catch (err) {
+        container.innerHTML = "";
+    }
+}
+
+async function loadActiveStoreInfo() {
+    const slug = getActiveStoreSlug();
+    try {
+        const res = await fetch("/api/store-info?store=" + encodeURIComponent(slug));
+        const data = await res.json();
+        if (res.ok && data.ok && data.store) {
+            document.title = data.store.store_name + " | فروشگاه آنلاین";
+            document.getElementById("navBrandName").textContent = data.store.store_name;
+            document.getElementById("heroStoreTitle").textContent = data.store.store_name;
+            document.getElementById("catalogHeading").textContent = "محصولات " + data.store.store_name;
+            document.getElementById("chatHeaderTitle").textContent = "پشتیبانی " + data.store.store_name;
+        }
+    } catch (err) {
+        // Fallback to default title
+    }
+}
+
 async function fetchProducts() {
     const grid = document.getElementById("productsGrid");
+    const slug = getActiveStoreSlug();
+
     try {
-        const res = await fetch("/products");
+        const res = await fetch("/products?store=" + encodeURIComponent(slug));
+        if (!res.ok) {
+            grid.innerHTML = "<p class='feedback-error'>فروشگاه مورد نظر یافت نشد.</p>";
+            return;
+        }
         const data = await res.json();
         allProducts = data.items || [];
         renderProducts(allProducts);
@@ -43,7 +104,7 @@ function renderProducts(items) {
     grid.innerHTML = "";
 
     if (items.length === 0) {
-        grid.innerHTML = "<p class='muted-text'>محصولی مطابق جستجوی شما یافت نشد.</p>";
+        grid.innerHTML = "<p class='muted-text'>هنوز محصولی در این فروشگاه ثبت نشده است.</p>";
         return;
     }
 
@@ -184,6 +245,7 @@ async function handleCheckoutSubmit(event) {
 
     const qty = parseInt(normalizeDigits(document.getElementById("orderQty").value), 10);
     const payload = {
+        store_slug: getActiveStoreSlug(),
         product_id: selectedProduct.id,
         quantity: isNaN(qty) ? 1 : qty,
         selected_color: selectedColor,
@@ -259,7 +321,7 @@ async function handleTrackOrder(event) {
         }
 
         resultBox.innerHTML =
-            "<strong>سفارش #" + ord.id + "</strong> — وضعیت: <strong>" + statusText + "</strong><br>" +
+            "<strong>سفارش #" + ord.id + " (" + ord.store_name + ")</strong> — وضعیت: <strong>" + statusText + "</strong><br>" +
             "محصول: " + ord.product_name + " (" + ord.quantity + " عدد | رنگ: " + (ord.selected_color || "-") + " | سایز: " + (ord.selected_size || "-") + ")<br>" +
             "مبلغ کل: " + Number(ord.total_amount).toLocaleString() + " تومان" +
             extraHtml;
@@ -301,7 +363,8 @@ async function handleChatSubmit(event) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 customer_id: getWebCustomerId(),
-                text: text
+                text: text,
+                store_slug: getActiveStoreSlug()
             })
         });
         const data = await res.json();
@@ -320,6 +383,8 @@ async function handleChatSubmit(event) {
 }
 
 document.addEventListener("DOMContentLoaded", function () {
+    loadStoreDirectory();
+    loadActiveStoreInfo();
     fetchProducts();
 
     document.getElementById("searchInput").addEventListener("input", function (e) {
@@ -345,9 +410,6 @@ document.addEventListener("DOMContentLoaded", function () {
         toggleChatDrawer();
     });
     document.getElementById("navChatBtn").addEventListener("click", function () {
-        toggleChatDrawer(true);
-    });
-    document.getElementById("heroChatBtn").addEventListener("click", function () {
         toggleChatDrawer(true);
     });
     document.getElementById("chatCloseBtn").addEventListener("click", function () {

@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Chat2Cart | فروشگاه آنلاین هوشمند</title>
+    <title>Chat2Cart | پلتفرم فروشگاه‌های هوشمند</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap" rel="stylesheet">
@@ -13,11 +13,11 @@
 
     <header class="navbar">
         <div class="nav-inner">
-            <a href="/" class="brand">Chat2Cart</a>
+            <a href="/" id="navBrandName" class="brand">Chat2Cart</a>
             <nav class="nav-links">
                 <a href="#productsSection">محصولات</a>
                 <a href="#trackSection">پیگیری سفارش</a>
-                <a href="/dashboard">پنل فروشنده</a>
+                <a href="/dashboard" class="seller-cta">ثبت‌نام / پنل فروشندگان</a>
                 <button type="button" id="navChatBtn" class="btn-outline">دستیار هوشمند فروش</button>
             </nav>
         </div>
@@ -26,20 +26,27 @@
     <section class="hero">
         <div class="hero-inner">
             <div class="hero-text">
-                <h1>خرید سریع، شفاف و هوشمند</h1>
-                <p>محصول مورد نظر خود را با رنگ و سایز دلخواه انتخاب کنید و فاکتور آنلاین خود را در چند ثانیه پرداخت نمایید.</p>
+                <h1 id="heroStoreTitle">فروشگاه آنلاین هوشمند</h1>
+                <p id="heroStoreSubtitle">محصول مورد نظر خود را با رنگ و سایز دلخواه انتخاب کنید و فاکتور آنلاین خود را در چند ثانیه پرداخت نمایید.</p>
                 <div class="hero-actions">
                     <a href="#productsSection" class="btn-white">مشاهده محصولات</a>
-                    <button type="button" id="heroChatBtn" class="btn-glass">مشاوره با هوش مصنوعی</button>
+                    <a href="/dashboard" class="btn-glass">ساخت فروشگاه اختصاصی شما</a>
                 </div>
             </div>
         </div>
     </section>
 
+    <div class="stores-strip">
+        <div class="stores-strip-inner">
+            <span class="strip-label">فروشگاه‌های فعال پلتفرم:</span>
+            <div id="storesDirectory" class="stores-chips"></div>
+        </div>
+    </div>
+
     <main class="container">
         <section id="productsSection">
             <div class="section-header">
-                <h2>کاتالوگ محصولات فروشگاه</h2>
+                <h2 id="catalogHeading">کاتالوگ محصولات فروشگاه</h2>
                 <input type="text" id="searchInput" class="search-input" placeholder="جستجوی نام یا ویژگی محصول...">
             </div>
             <div id="productsGrid" class="products-grid">
@@ -131,11 +138,11 @@
 
     <aside id="chatDrawer" class="chat-drawer" aria-hidden="true">
         <div class="chat-header">
-            <span>دستیار هوشمند فروش</span>
+            <span id="chatHeaderTitle">دستیار هوشمند فروش</span>
             <button type="button" id="chatCloseBtn" class="close-btn light-close">&times;</button>
         </div>
         <div id="chatMessages" class="chat-messages">
-            <div class="msg-bot">سلام! درباره مشخصات، رنگ‌بندی یا موجودی محصولات سوالی دارید بپرسید.</div>
+            <div class="msg-bot">سلام! درباره مشخصات، رنگ‌بندی یا موجودی محصولات این فروشگاه سوالی دارید بپرسید.</div>
         </div>
         <form id="chatForm" class="chat-input-bar">
             <input type="text" id="chatInput" placeholder="پیام خود را بنویسید..." autocomplete="off" required>

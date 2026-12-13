@@ -68,6 +68,11 @@ a {
     color: var(--primary);
 }
 
+.seller-cta {
+    color: var(--primary);
+    font-weight: 700;
+}
+
 /* Buttons */
 .btn-outline {
     border: 1px solid var(--border);
@@ -117,7 +122,7 @@ a {
 .hero {
     background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
     color: #ffffff;
-    padding: 46px 20px;
+    padding: 44px 20px;
 }
 
 .hero-inner {
@@ -166,7 +171,52 @@ a {
     font-family: inherit;
     font-size: 14px;
     font-weight: 600;
-    cursor: pointer;
+    display: inline-block;
+}
+
+/* Stores Strip */
+.stores-strip {
+    background: #ffffff;
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+}
+
+.stores-strip-inner {
+    max-width: 1200px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.strip-label {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--muted);
+}
+
+.stores-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.store-pill {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: #f8fafc;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.store-pill.active {
+    background: #dbeafe;
+    border-color: var(--primary);
+    color: var(--primary);
+    font-weight: 700;
 }
 
 /* Main Content */
