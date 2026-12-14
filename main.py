@@ -1,4 +1,5 @@
 import os
+import secrets
 from fastapi import FastAPI, Header
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,6 +11,7 @@ import sales_agent
 import zarinpal
 import telegram_bot
 import admin_panel
+import super_admin
 import cart_reminder
 
 app = FastAPI(title="Chat2Cart Multi-Tenant SaaS API")
@@ -22,6 +24,16 @@ class ChatMessageRequest(BaseModel):
     customer_id: str
     text: str
     store_slug: str = "default"
+
+
+class SuperAdminLoginRequest(BaseModel):
+    password: str
+
+
+class StorePlanUpdateRequest(BaseModel):
+    is_active: bool
+    plan_type: str
+    max_orders_limit: int
 
 
 class SellerRegisterRequest(BaseModel):
@@ -87,6 +99,14 @@ class WebCheckoutRequest(BaseModel):
     shipping_address: str
     postal_code: str
     discount_code: str = ""
+
+
+def verify_super_admin_key(raw_key):
+    expected = config.get_live_admin_password()
+    provided = str(raw_key or "")
+    if expected == "" or provided == "":
+        return False
+    return secrets.compare_digest(provided, expected)
 
 
 def build_receipt_html(title, message, order_id="", ref_id="", store_slug="default", is_success=True):
@@ -188,6 +208,53 @@ def health_check():
     }
 
 
+# --- Super Admin Endpoints ---
+
+@app.get("/super-admin", response_class=HTMLResponse)
+def super_admin_portal_page():
+    return HTMLResponse(content=super_admin.render_super_admin_html(), status_code=200)
+
+
+@app.post("/super-admin/login")
+def super_admin_login(payload: SuperAdminLoginRequest):
+    if not verify_super_admin_key(payload.password):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "رمز عبور سوپرادمین اشتباه است."})
+    return {"ok": True}
+
+
+@app.get("/super-admin/overview")
+def super_admin_overview(x_super_admin_key: str = Header(default="")):
+    if not verify_super_admin_key(x_super_admin_key):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    overview_data = database.get_super_admin_overview()
+    overview_data["ok"] = True
+    return overview_data
+
+
+@app.put("/super-admin/stores/{store_id}")
+def super_admin_update_store(
+    store_id: int,
+    payload: StorePlanUpdateRequest,
+    x_super_admin_key: str = Header(default="")
+):
+    if not verify_super_admin_key(x_super_admin_key):
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    ok, msg = database.update_store_plan_and_status(
+        store_id=store_id,
+        is_active=payload.is_active,
+        plan_type=payload.plan_type,
+        max_orders_limit=payload.max_orders_limit
+    )
+    if not ok:
+        return JSONResponse(status_code=400, content={"ok": False, "message": msg})
+
+    return {"ok": True, "message": msg}
+
+
+# --- Public Storefront Endpoints ---
+
 @app.get("/api/stores")
 def list_public_stores():
     stores = database.get_all_active_stores()
@@ -201,7 +268,7 @@ def list_public_stores():
 def get_public_store_info(store: str = "default"):
     st = database.get_store_by_slug(store)
     if st is None:
-        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه مورد نظر یافت نشد."})
+        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه مورد نظر یافت نشد یا غیرفعال است."})
 
     return {
         "ok": True,
@@ -227,6 +294,8 @@ def public_validate_discount(payload: DiscountValidateRequest):
 
     return res
 
+
+# --- Seller Dashboard Endpoints ---
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def seller_dashboard_page():
@@ -261,6 +330,9 @@ def seller_login(payload: SellerLoginRequest):
     store = database.authenticate_store(payload.email, payload.password)
     if store is None:
         return JSONResponse(status_code=401, content={"ok": False, "message": "ایمیل یا رمز عبور نادرست است."})
+
+    if store["is_active"] != 1:
+        return JSONResponse(status_code=403, content={"ok": False, "message": "حساب این فروشگاه توسط مدیریت پلتفرم مسدود شده است."})
 
     return {
         "ok": True,
@@ -424,7 +496,11 @@ def list_store_products(store: str = "default"):
 def web_store_checkout(payload: WebCheckoutRequest):
     store = database.get_store_by_slug(payload.store_slug)
     if store is None:
-        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه مورد نظر یافت نشد."})
+        return JSONResponse(status_code=404, content={"ok": False, "message": "فروشگاه مورد نظر یافت نشد یا غیرفعال است."})
+
+    can_order, quota_reason = database.check_store_can_accept_order(store["id"])
+    if not can_order:
+        return JSONResponse(status_code=403, content={"ok": False, "message": quota_reason})
 
     product = database.get_product_by_id(payload.product_id, store_id=store["id"])
     if product is None:
