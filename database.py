@@ -50,6 +50,19 @@ def parse_comma_list(raw_text):
     return result_list
 
 
+def normalize_tracking_digits(raw_code):
+    digit_map = {
+        "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4",
+        "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9",
+        "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
+        "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9"
+    }
+    converted = str(raw_code or "").strip()
+    for src_char, dst_char in digit_map.items():
+        converted = converted.replace(src_char, dst_char)
+    return converted.replace(" ", "").replace("-", "")
+
+
 def init_db():
     conn = get_connection()
     cursor = conn.cursor()
@@ -71,14 +84,18 @@ def init_db():
             created_at TEXT,
             welcome_message TEXT,
             plan_type TEXT DEFAULT 'free',
-            max_orders_limit INTEGER DEFAULT 50
+            max_orders_limit INTEGER DEFAULT 50,
+            shipping_fee INTEGER DEFAULT 0,
+            free_shipping_threshold INTEGER DEFAULT 0
         )
     """)
 
     store_migrations = [
         "ALTER TABLE stores ADD COLUMN welcome_message TEXT",
         "ALTER TABLE stores ADD COLUMN plan_type TEXT DEFAULT 'free'",
-        "ALTER TABLE stores ADD COLUMN max_orders_limit INTEGER DEFAULT 50"
+        "ALTER TABLE stores ADD COLUMN max_orders_limit INTEGER DEFAULT 50",
+        "ALTER TABLE stores ADD COLUMN shipping_fee INTEGER DEFAULT 0",
+        "ALTER TABLE stores ADD COLUMN free_shipping_threshold INTEGER DEFAULT 0"
     ]
     for st_sql in store_migrations:
         try:
@@ -146,7 +163,11 @@ def init_db():
             created_at TEXT,
             reminder_sent INTEGER DEFAULT 0,
             discount_code TEXT,
-            discount_amount INTEGER DEFAULT 0
+            discount_amount INTEGER DEFAULT 0,
+            shipping_cost INTEGER DEFAULT 0,
+            fulfillment_status TEXT DEFAULT 'pending_payment',
+            tracking_code TEXT,
+            shipped_at TEXT
         )
     """)
 
@@ -164,7 +185,11 @@ def init_db():
         "ALTER TABLE orders ADD COLUMN created_at TEXT",
         "ALTER TABLE orders ADD COLUMN reminder_sent INTEGER DEFAULT 0",
         "ALTER TABLE orders ADD COLUMN discount_code TEXT",
-        "ALTER TABLE orders ADD COLUMN discount_amount INTEGER DEFAULT 0"
+        "ALTER TABLE orders ADD COLUMN discount_amount INTEGER DEFAULT 0",
+        "ALTER TABLE orders ADD COLUMN shipping_cost INTEGER DEFAULT 0",
+        "ALTER TABLE orders ADD COLUMN fulfillment_status TEXT DEFAULT 'pending_payment'",
+        "ALTER TABLE orders ADD COLUMN tracking_code TEXT",
+        "ALTER TABLE orders ADD COLUMN shipped_at TEXT"
     ]
     for alter_sql in order_migrations:
         try:
@@ -177,11 +202,14 @@ def init_db():
         "UPDATE orders SET created_at = ? WHERE created_at IS NULL OR created_at = ''",
         (now_utc_str,)
     )
+    cursor.execute("UPDATE orders SET reminder_sent = 0 WHERE reminder_sent IS NULL")
+    cursor.execute("UPDATE orders SET discount_amount = 0 WHERE discount_amount IS NULL")
+    cursor.execute("UPDATE orders SET shipping_cost = 0 WHERE shipping_cost IS NULL")
     cursor.execute(
-        "UPDATE orders SET reminder_sent = 0 WHERE reminder_sent IS NULL"
+        "UPDATE orders SET fulfillment_status = 'preparing' WHERE status = 'paid' AND (fulfillment_status IS NULL OR fulfillment_status = '' OR fulfillment_status = 'pending_payment')"
     )
     cursor.execute(
-        "UPDATE orders SET discount_amount = 0 WHERE discount_amount IS NULL"
+        "UPDATE orders SET fulfillment_status = 'pending_payment' WHERE status != 'paid' AND (fulfillment_status IS NULL OR fulfillment_status = '')"
     )
 
     cursor.execute("""
@@ -245,8 +273,8 @@ def init_db():
                 slug, store_name, owner_name, email, password_hash, api_token,
                 telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                 abandoned_cart_minutes, is_active, created_at, welcome_message,
-                plan_type, max_orders_limit
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "default",
@@ -263,6 +291,8 @@ def init_db():
                 now_utc_str,
                 "",
                 "enterprise",
+                0,
+                0,
                 0
             )
         )
@@ -271,6 +301,8 @@ def init_db():
     cursor.execute("UPDATE stores SET max_orders_limit = 0 WHERE id = 1 AND max_orders_limit IS NULL")
     cursor.execute("UPDATE stores SET plan_type = 'free' WHERE plan_type IS NULL OR plan_type = ''")
     cursor.execute("UPDATE stores SET max_orders_limit = 50 WHERE max_orders_limit IS NULL")
+    cursor.execute("UPDATE stores SET shipping_fee = 0 WHERE shipping_fee IS NULL")
+    cursor.execute("UPDATE stores SET free_shipping_threshold = 0 WHERE free_shipping_threshold IS NULL")
 
     cursor.execute("UPDATE products SET store_id = 1 WHERE store_id IS NULL")
     cursor.execute("UPDATE orders SET store_id = 1 WHERE store_id IS NULL")
@@ -313,8 +345,23 @@ def row_to_store_dict(row):
         "created_at": row[12] or "",
         "welcome_message": row[13] or "",
         "plan_type": row[14] or "free",
-        "max_orders_limit": row[15] if row[15] is not None else 50
+        "max_orders_limit": row[15] if row[15] is not None else 50,
+        "shipping_fee": row[16] if row[16] is not None else 0,
+        "free_shipping_threshold": row[17] if row[17] is not None else 0
     }
+
+
+def calculate_shipping_cost(store, net_items_amount):
+    if store is None:
+        return 0
+    fee = store.get("shipping_fee", 0) or 0
+    threshold = store.get("free_shipping_threshold", 0) or 0
+
+    if fee <= 0:
+        return 0
+    if threshold > 0 and net_items_amount >= threshold:
+        return 0
+    return fee
 
 
 def register_store(store_name, raw_slug, owner_name, email, password, telegram_bot_token="", zarinpal_merchant_id="", zarinpal_sandbox=1):
@@ -355,8 +402,8 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
             slug, store_name, owner_name, email, password_hash, api_token,
             telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
             abandoned_cart_minutes, is_active, created_at, welcome_message,
-            plan_type, max_orders_limit
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_slug,
@@ -373,7 +420,9 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
             now_str,
             "",
             "free",
-            50
+            50,
+            0,
+            0
         )
     )
     new_store_id = cursor.lastrowid
@@ -393,7 +442,7 @@ def authenticate_store(email, password):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
         FROM stores
         WHERE email = ?
         """,
@@ -422,7 +471,7 @@ def get_store_by_token(api_token):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
         FROM stores
         WHERE api_token = ? AND is_active = 1
         """,
@@ -441,7 +490,7 @@ def get_store_by_id(store_id):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
         FROM stores
         WHERE id = ?
         """,
@@ -464,7 +513,7 @@ def get_store_by_slug(slug):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
         FROM stores
         WHERE slug = ? AND is_active = 1
         """,
@@ -510,7 +559,7 @@ def get_all_stores_internal():
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
         FROM stores
         ORDER BY id ASC
         """
@@ -531,7 +580,9 @@ def update_store_settings(
     zarinpal_merchant_id,
     zarinpal_sandbox,
     abandoned_cart_minutes,
-    welcome_message=""
+    welcome_message="",
+    shipping_fee=0,
+    free_shipping_threshold=0
 ):
     clean_name = store_name.strip()
     if clean_name == "":
@@ -539,6 +590,8 @@ def update_store_settings(
 
     sandbox_int = 1 if zarinpal_sandbox else 0
     minutes_val = abandoned_cart_minutes if abandoned_cart_minutes > 0 else 30
+    safe_shipping = shipping_fee if shipping_fee >= 0 else 0
+    safe_threshold = free_shipping_threshold if free_shipping_threshold >= 0 else 0
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -550,7 +603,9 @@ def update_store_settings(
             zarinpal_merchant_id = ?,
             zarinpal_sandbox = ?,
             abandoned_cart_minutes = ?,
-            welcome_message = ?
+            welcome_message = ?,
+            shipping_fee = ?,
+            free_shipping_threshold = ?
         WHERE id = ?
         """,
         (
@@ -560,6 +615,8 @@ def update_store_settings(
             sandbox_int,
             minutes_val,
             str(welcome_message or "").strip(),
+            safe_shipping,
+            safe_threshold,
             store_id
         )
     )
@@ -1102,7 +1159,7 @@ def clear_checkout_session(customer_id, store_id=1):
     conn.close()
 
 
-# --- Orders Management ---
+# --- Orders & Fulfillment Management ---
 
 def create_order(
     customer_id,
@@ -1119,7 +1176,8 @@ def create_order(
     postal_code="",
     store_id=1,
     discount_code="",
-    discount_amount=0
+    discount_amount=0,
+    shipping_cost=0
 ):
     conn = get_connection()
     cursor = conn.cursor()
@@ -1130,8 +1188,8 @@ def create_order(
             store_id, customer_id, product_id, quantity, total_amount, status,
             selected_color, selected_size, recipient_name, phone_number,
             province, city, shipping_address, postal_code, created_at, reminder_sent,
-            discount_code, discount_amount
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            discount_code, discount_amount, shipping_cost, fulfillment_status, tracking_code, shipped_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             store_id,
@@ -1151,7 +1209,11 @@ def create_order(
             created_time,
             0,
             discount_code,
-            discount_amount
+            discount_amount,
+            shipping_cost,
+            "pending_payment",
+            "",
+            ""
         )
     )
     new_order_id = cursor.lastrowid
@@ -1178,7 +1240,8 @@ def get_order_by_id(order_id):
         """
         SELECT id, store_id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
-               shipping_address, postal_code, discount_code, discount_amount
+               shipping_address, postal_code, discount_code, discount_amount,
+               shipping_cost, fulfillment_status, tracking_code, shipped_at
         FROM orders
         WHERE id = ?
         """,
@@ -1209,7 +1272,11 @@ def get_order_by_id(order_id):
         "shipping_address": row[15] or "",
         "postal_code": row[16] or "",
         "discount_code": row[17] or "",
-        "discount_amount": row[18] or 0
+        "discount_amount": row[18] or 0,
+        "shipping_cost": row[19] or 0,
+        "fulfillment_status": row[20] or ("preparing" if row[6] == "paid" else "pending_payment"),
+        "tracking_code": row[21] or "",
+        "shipped_at": row[22] or ""
     }
 
 
@@ -1220,7 +1287,8 @@ def get_order_by_authority(authority):
         """
         SELECT id, store_id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
-               shipping_address, postal_code, discount_code, discount_amount
+               shipping_address, postal_code, discount_code, discount_amount,
+               shipping_cost, fulfillment_status, tracking_code, shipped_at
         FROM orders
         WHERE authority = ?
         """,
@@ -1251,7 +1319,11 @@ def get_order_by_authority(authority):
         "shipping_address": row[15] or "",
         "postal_code": row[16] or "",
         "discount_code": row[17] or "",
-        "discount_amount": row[18] or 0
+        "discount_amount": row[18] or 0,
+        "shipping_cost": row[19] or 0,
+        "fulfillment_status": row[20] or ("preparing" if row[6] == "paid" else "pending_payment"),
+        "tracking_code": row[21] or "",
+        "shipped_at": row[22] or ""
     }
 
 
@@ -1280,8 +1352,8 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
         return True
 
     cursor.execute(
-        "UPDATE orders SET status = ?, ref_id = ? WHERE id = ?",
-        ("paid", str(ref_id), order_id)
+        "UPDATE orders SET status = ?, ref_id = ?, fulfillment_status = ? WHERE id = ?",
+        ("paid", str(ref_id), "preparing", order_id)
     )
 
     cursor.execute(
@@ -1298,6 +1370,49 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
     conn.commit()
     conn.close()
     return True
+
+
+def update_order_fulfillment(order_id, store_id, fulfillment_status, tracking_code=""):
+    allowed_statuses = ("preparing", "shipped", "delivered")
+    clean_status = str(fulfillment_status or "").strip().lower()
+    if clean_status not in allowed_statuses:
+        return False, "وضعیت ارسال انتخابی معتبر نیست."
+
+    order = get_order_by_id(order_id)
+    if order is None or order["store_id"] != store_id:
+        return False, "سفارش مورد نظر در این فروشگاه یافت نشد."
+
+    if order["status"] != "paid":
+        return False, "فقط سفارش‌های پرداخت‌شده امکان تغییر وضعیت ارسال دارند."
+
+    clean_tracking = normalize_tracking_digits(tracking_code)
+    if clean_tracking == "" and order["tracking_code"] != "":
+        clean_tracking = order["tracking_code"]
+
+    if clean_status == "shipped" and len(clean_tracking) < 10:
+        return False, "برای ثبت وضعیت «ارسال‌شده»، وارد کردن کد رهگیری معتبر (حداقل ۱۰ رقم، معمولاً ۲۴ رقمی پست) الزامی است."
+
+    shipped_time = order["shipped_at"]
+    if clean_status == "shipped" and shipped_time == "":
+        shipped_time = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        UPDATE orders
+        SET fulfillment_status = ?,
+            tracking_code = ?,
+            shipped_at = ?
+        WHERE id = ? AND store_id = ?
+        """,
+        (clean_status, clean_tracking, shipped_time, order_id, store_id)
+    )
+    conn.commit()
+    conn.close()
+
+    updated_order = get_order_by_id(order_id)
+    return True, updated_order
 
 
 def get_abandoned_orders_for_store(store_id, minutes_limit):
@@ -1356,7 +1471,8 @@ def get_all_orders(store_id=1):
         """
         SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
-               shipping_address, postal_code, created_at, reminder_sent, discount_code, discount_amount
+               shipping_address, postal_code, created_at, reminder_sent, discount_code, discount_amount,
+               shipping_cost, fulfillment_status, tracking_code, shipped_at
         FROM orders
         WHERE store_id = ?
         ORDER BY id DESC
@@ -1388,7 +1504,11 @@ def get_all_orders(store_id=1):
             "created_at": r[16] or "",
             "reminder_sent": r[17] or 0,
             "discount_code": r[18] or "",
-            "discount_amount": r[19] or 0
+            "discount_amount": r[19] or 0,
+            "shipping_cost": r[20] or 0,
+            "fulfillment_status": r[21] or ("preparing" if r[5] == "paid" else "pending_payment"),
+            "tracking_code": r[22] or "",
+            "shipped_at": r[23] or ""
         })
 
     return orders_list
@@ -1400,7 +1520,8 @@ def get_orders_by_customer(customer_id, store_id=1):
     cursor.execute(
         """
         SELECT id, product_id, quantity, total_amount, status, ref_id,
-               selected_color, selected_size, recipient_name, province, city, shipping_address
+               selected_color, selected_size, recipient_name, province, city, shipping_address,
+               shipping_cost, fulfillment_status, tracking_code
         FROM orders
         WHERE store_id = ? AND customer_id = ?
         ORDER BY id DESC
@@ -1425,7 +1546,10 @@ def get_orders_by_customer(customer_id, store_id=1):
             "recipient_name": r[8] or "",
             "province": r[9] or "",
             "city": r[10] or "",
-            "shipping_address": r[11] or ""
+            "shipping_address": r[11] or "",
+            "shipping_cost": r[12] or 0,
+            "fulfillment_status": r[13] or ("preparing" if r[4] == "paid" else "pending_payment"),
+            "tracking_code": r[14] or ""
         })
 
     return user_orders
