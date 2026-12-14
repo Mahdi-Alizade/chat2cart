@@ -75,9 +75,13 @@ def build_dashboard_summary(store):
             "selected_color": ord_item["selected_color"],
             "selected_size": ord_item["selected_size"],
             "total_amount": ord_item["total_amount"],
+            "shipping_cost": ord_item["shipping_cost"],
             "discount_code": ord_item["discount_code"],
             "discount_amount": ord_item["discount_amount"],
             "status": ord_item["status"],
+            "fulfillment_status": ord_item["fulfillment_status"],
+            "tracking_code": ord_item["tracking_code"],
+            "shipped_at": ord_item["shipped_at"],
             "ref_id": ord_item["ref_id"],
             "recipient_name": ord_item["recipient_name"],
             "phone_number": ord_item["phone_number"],
@@ -113,7 +117,9 @@ def build_dashboard_summary(store):
             "abandoned_cart_minutes": store["abandoned_cart_minutes"],
             "welcome_message": store["welcome_message"],
             "plan_type": store["plan_type"],
-            "max_orders_limit": store["max_orders_limit"]
+            "max_orders_limit": store["max_orders_limit"],
+            "shipping_fee": store["shipping_fee"],
+            "free_shipping_threshold": store["free_shipping_threshold"]
         },
         "stats": {
             "total_revenue": total_revenue,
@@ -212,7 +218,7 @@ def render_dashboard_html():
             color: #334155;
         }
         .container {
-            max-width: 1280px;
+            max-width: 1340px;
             margin: 0 auto;
             padding: 24px 16px;
         }
@@ -468,6 +474,14 @@ def render_dashboard_html():
             background-color: #fef3c7;
             color: #92400e;
         }
+        .badge-shipped {
+            background-color: #dbeafe;
+            color: #1e40af;
+        }
+        .badge-delivered {
+            background-color: #f3e8ff;
+            color: #6b21a8;
+        }
         .badge-inactive {
             background-color: #fee2e2;
             color: #991b1b;
@@ -480,6 +494,16 @@ def render_dashboard_html():
         .stock-input {
             width: 70px;
             padding: 6px;
+        }
+        .fulfill-box {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            min-width: 215px;
+        }
+        .fulfill-box select, .fulfill-box input {
+            padding: 6px 8px;
+            font-size: 12px;
         }
         .sub-info {
             display: block;
@@ -586,7 +610,7 @@ def render_dashboard_html():
 
     <div class="stats-grid">
         <div class="stat-box">
-            <div class="stat-label">مجموع فروش خالص موفق</div>
+            <div class="stat-label">مجموع فروش موفق (با ارسال)</div>
             <div class="stat-value" id="statRevenue">0 تومان</div>
             <div class="stat-sub" id="statPaidRatio">0 سفارش پرداخت‌شده</div>
         </div>
@@ -671,13 +695,21 @@ def render_dashboard_html():
         </div>
     </div>
 
-    <!-- تنظیمات فروشگاه و پیام خوش‌آمدگویی -->
+    <!-- تنظیمات فروشگاه، هزینه ارسال و پیام خوش‌آمدگویی -->
     <div class="panel">
-        <h2>تنظیمات اختصاصی فروشگاه (ربات تلگرام، درگاه و پیام خوش‌آمدگویی)</h2>
+        <h2>تنظیمات اختصاصی فروشگاه (ربات تلگرام، هزینه ارسال پستی و درگاه)</h2>
         <div class="form-grid">
             <div>
                 <label class="sub-info">نام فروشگاه:</label>
                 <input type="text" id="setStoreName">
+            </div>
+            <div>
+                <label class="sub-info">هزینه ارسال ثابت (تومان - 0 = ارسال رایگان):</label>
+                <input type="number" id="setShippingFee" min="0" value="0" placeholder="مثلا: 55000">
+            </div>
+            <div>
+                <label class="sub-info">سقف خرید برای ارسال رایگان (تومان - 0 = غیرفعال):</label>
+                <input type="number" id="setFreeShippingThreshold" min="0" value="0" placeholder="مثلا: 1000000">
             </div>
             <div>
                 <label class="sub-info">توکن ربات تلگرام (از BotFather):</label>
@@ -701,9 +733,9 @@ def render_dashboard_html():
         </div>
         <div style="margin-bottom: 14px;">
             <label class="sub-info">پیام خوش‌آمدگویی اختصاصی (می‌توانید از {name} برای نام مشتری و {store} برای نام فروشگاه استفاده کنید):</label>
-            <textarea id="setWelcomeMsg" placeholder="مثلا: سلام {name} عزیز! به فروشگاه {store} خوش آمدید. ارسال تمام سفارش‌ها رایگان است."></textarea>
+            <textarea id="setWelcomeMsg" placeholder="مثلا: سلام {name} عزیز! به فروشگاه {store} خوش آمدید."></textarea>
         </div>
-        <button class="btn-primary" onclick="saveStoreSettings()">ذخیره تنظیمات اتصال و خوش‌آمدگویی</button>
+        <button class="btn-primary" onclick="saveStoreSettings()">ذخیره تنظیمات فروشگاه و هزینه ارسال</button>
         <div id="settingsMsg" style="margin-top: 10px; font-size: 13px;"></div>
     </div>
 
@@ -746,7 +778,7 @@ def render_dashboard_html():
 
     <!-- لیست سفارش‌ها -->
     <div class="panel">
-        <h2>سفارش‌ها و مشخصات ارسال مشتریان</h2>
+        <h2>سفارش‌ها، وضعیت ارسال و ثبت کد رهگیری پست</h2>
         <div class="table-wrap">
             <table>
                 <thead>
@@ -755,9 +787,9 @@ def render_dashboard_html():
                         <th>محصول، رنگ و سایز</th>
                         <th>گیرنده و تماس</th>
                         <th>استان، شهر و آدرس پستی</th>
-                        <th>مبلغ و تخفیف</th>
-                        <th>وضعیت پرداخت</th>
-                        <th>کد پیگیری</th>
+                        <th>مبلغ، ارسال و تخفیف</th>
+                        <th>وضعیت مالی</th>
+                        <th>عملیات ارسال و کد رهگیری پست</th>
                     </tr>
                 </thead>
                 <tbody id="ordersTableBody"></tbody>
@@ -873,6 +905,8 @@ def render_dashboard_html():
 
         const payload = {
             store_name: document.getElementById("setStoreName").value.trim(),
+            shipping_fee: parseInt(document.getElementById("setShippingFee").value, 10) || 0,
+            free_shipping_threshold: parseInt(document.getElementById("setFreeShippingThreshold").value, 10) || 0,
             telegram_bot_token: document.getElementById("setTgToken").value.trim(),
             zarinpal_merchant_id: document.getElementById("setMerchantId").value.trim(),
             zarinpal_sandbox: document.getElementById("setSandboxMode").value === "1",
@@ -892,11 +926,43 @@ def render_dashboard_html():
         const data = await response.json();
         if (response.ok && data.ok) {
             msgBox.style.color = "#16a34a";
-            msgBox.textContent = "تنظیمات فروشگاه و پیام خوش‌آمدگویی با موفقیت ذخیره شد.";
+            msgBox.textContent = "تنظیمات فروشگاه و هزینه ارسال با موفقیت ذخیره شد.";
             loadDashboardData();
         } else {
             msgBox.style.color = "#dc2626";
             msgBox.textContent = data.message || "خطا در ذخیره تنظیمات.";
+        }
+    }
+
+    async function updateOrderFulfillment(orderId) {
+        const token = getStoreToken();
+        const statusEl = document.getElementById("fulfillStatus_" + orderId);
+        const trackingEl = document.getElementById("trackingInput_" + orderId);
+
+        const payload = {
+            fulfillment_status: statusEl.value,
+            tracking_code: trackingEl.value.trim()
+        };
+
+        const response = await fetch("/admin/orders/" + orderId + "/fulfillment", {
+            method: "PUT",
+            headers: {
+                "Content-Type": "application/json",
+                "X-Store-Token": token
+            },
+            body: JSON.stringify(payload)
+        });
+
+        const data = await response.json();
+        if (response.ok && data.ok) {
+            let notice = "وضعیت ارسال سفارش #" + orderId + " ثبت شد.";
+            if (data.telegram_notified) {
+                notice = notice + "\nاطلاع‌رسانی و کد رهگیری پست در تلگرام برای مشتری ارسال شد.";
+            }
+            alert(notice);
+            loadDashboardData();
+        } else {
+            alert(data.message || "خطا در ثبت وضعیت ارسال.");
         }
     }
 
@@ -990,24 +1056,35 @@ def render_dashboard_html():
         }
 
         const headers = [
-            "شماره سفارش", "محصول", "تعداد", "رنگ", "سایز", "مبلغ پرداختی",
-            "کد تخفیف", "مبلغ تخفیف", "وضعیت", "کد پیگیری", "گیرنده",
-            "موبایل", "استان", "شهر", "آدرس", "کد پستی", "تاریخ ثبت"
+            "شماره سفارش", "محصول", "تعداد", "رنگ", "سایز", "هزینه ارسال", "مبلغ کل پرداختی",
+            "کد تخفیف", "مبلغ تخفیف", "وضعیت مالی", "وضعیت ارسال", "کد رهگیری پست",
+            "کد پیگیری بانکی", "گیرنده", "موبایل", "استان", "شهر", "آدرس", "کد پستی", "تاریخ ثبت"
         ];
+
+        const fulfillLabels = {
+            pending_payment: "در انتظار پرداخت",
+            preparing: "در حال آماده‌سازی",
+            shipped: "ارسال‌شده",
+            delivered: "تحویل‌شده"
+        };
 
         const rows = [headers.join(",")];
         cachedOrdersList.forEach(function (o) {
             const statusLabel = o.status === "paid" ? "پرداخت شده" : "در انتظار پرداخت";
+            const fLabel = fulfillLabels[o.fulfillment_status] || o.fulfillment_status;
             const cols = [
                 o.id,
                 '"' + String(o.product_name || "").replace(/"/g, '""') + '"',
                 o.quantity,
                 '"' + String(o.selected_color || "-") + '"',
                 '"' + String(o.selected_size || "-") + '"',
+                o.shipping_cost || 0,
                 o.total_amount,
                 '"' + String(o.discount_code || "-") + '"',
                 o.discount_amount || 0,
                 '"' + statusLabel + '"',
+                '"' + fLabel + '"',
+                '"' + String(o.tracking_code || "-") + '"',
                 '"' + String(o.ref_id || "-") + '"',
                 '"' + String(o.recipient_name || "").replace(/"/g, '""') + '"',
                 '"' + String(o.phone_number || "") + '"',
@@ -1063,6 +1140,8 @@ def render_dashboard_html():
         document.getElementById("storePlanBadge").textContent = planTitle + " (" + quotaText + ")";
 
         document.getElementById("setStoreName").value = st.store_name;
+        document.getElementById("setShippingFee").value = st.shipping_fee || 0;
+        document.getElementById("setFreeShippingThreshold").value = st.free_shipping_threshold || 0;
         document.getElementById("setTgToken").value = st.telegram_bot_token || "";
         document.getElementById("setMerchantId").value = st.zarinpal_merchant_id || "";
         document.getElementById("setSandboxMode").value = st.zarinpal_sandbox === 1 ? "1" : "0";
@@ -1197,14 +1276,41 @@ def render_dashboard_html():
             const o = orders[i];
             let badgeHtml = "<span class='badge badge-pending'>در انتظار پرداخت</span>";
             if (o.status === "paid") {
-                badgeHtml = "<span class='badge badge-paid'>پرداخت شده</span>";
+                badgeHtml = "<span class='badge badge-paid'>پرداخت شده</span>" +
+                    "<span class='sub-info'>پیگیری بانک: " + (o.ref_id || "-") + "</span>";
             } else if (o.reminder_sent === 1) {
                 badgeHtml = badgeHtml + "<span class='sub-info'>یادآوری تلگرام ارسال شد</span>";
             }
 
-            let discountSub = "";
+            const shippingLabel = o.shipping_cost > 0
+                ? "ارسال: " + Number(o.shipping_cost).toLocaleString() + " ت"
+                : "ارسال: رایگان";
+
+            let discountSub = "<span class='sub-info'>" + shippingLabel + "</span>";
             if (o.discount_code && o.discount_amount > 0) {
-                discountSub = "<span class='sub-info' style='color:#16a34a;'>کد " + o.discount_code + " (" + Number(o.discount_amount).toLocaleString() + "-)</span>";
+                discountSub = discountSub + "<span class='sub-info' style='color:#16a34a;'>کد " + o.discount_code + " (" + Number(o.discount_amount).toLocaleString() + "-)</span>";
+            }
+
+            let fulfillmentHtml = "<span class='sub-info'>پس از پرداخت فعال می‌شود</span>";
+            if (o.status === "paid") {
+                let statusPill = "<span class='badge badge-pending'>در حال آماده‌سازی</span>";
+                if (o.fulfillment_status === "shipped") {
+                    statusPill = "<span class='badge badge-shipped'>ارسال‌شده با پست</span>";
+                } else if (o.fulfillment_status === "delivered") {
+                    statusPill = "<span class='badge badge-delivered'>تحویل‌شده به مشتری</span>";
+                }
+
+                fulfillmentHtml =
+                    "<div class='fulfill-box'>" +
+                        statusPill +
+                        "<select id='fulfillStatus_" + o.id + "'>" +
+                            "<option value='preparing'" + (o.fulfillment_status === "preparing" ? " selected" : "") + ">در حال آماده‌سازی</option>" +
+                            "<option value='shipped'" + (o.fulfillment_status === "shipped" ? " selected" : "") + ">ارسال‌شده (پست)</option>" +
+                            "<option value='delivered'" + (o.fulfillment_status === "delivered" ? " selected" : "") + ">تحویل‌شده به مشتری</option>" +
+                        "</select>" +
+                        "<input type='text' id='trackingInput_" + o.id + "' class='ltr-input' placeholder='کد رهگیری ۲۴ رقمی پست' value='" + (o.tracking_code || "") + "'>" +
+                        "<button class='btn-primary' style='padding:6px 10px; font-size:12px;' onclick='updateOrderFulfillment(" + o.id + ")'>ثبت وضعیت و ارسال به مشتری</button>" +
+                    "</div>";
             }
 
             const tr = document.createElement("tr");
@@ -1220,7 +1326,7 @@ def render_dashboard_html():
                 "</td>" +
                 "<td><strong>" + Number(o.total_amount).toLocaleString() + " تومان</strong>" + discountSub + "</td>" +
                 "<td>" + badgeHtml + "</td>" +
-                "<td>" + (o.ref_id || "-") + "</td>";
+                "<td>" + fulfillmentHtml + "</td>";
             tbody.appendChild(tr);
         }
     }
