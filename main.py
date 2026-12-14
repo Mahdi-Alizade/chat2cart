@@ -58,6 +58,13 @@ class StoreSettingsRequest(BaseModel):
     zarinpal_sandbox: bool = True
     abandoned_cart_minutes: int = 30
     welcome_message: str = ""
+    shipping_fee: int = 0
+    free_shipping_threshold: int = 0
+
+
+class OrderFulfillmentRequest(BaseModel):
+    fulfillment_status: str
+    tracking_code: str = ""
 
 
 class DiscountCreateRequest(BaseModel):
@@ -277,7 +284,9 @@ def get_public_store_info(store: str = "default"):
             "slug": st["slug"],
             "store_name": st["store_name"],
             "owner_name": st["owner_name"],
-            "welcome_message": st["welcome_message"]
+            "welcome_message": st["welcome_message"],
+            "shipping_fee": st["shipping_fee"],
+            "free_shipping_threshold": st["free_shipping_threshold"]
         }
     }
 
@@ -366,12 +375,80 @@ def admin_update_settings(payload: StoreSettingsRequest, x_store_token: str = He
         zarinpal_merchant_id=payload.zarinpal_merchant_id,
         zarinpal_sandbox=payload.zarinpal_sandbox,
         abandoned_cart_minutes=payload.abandoned_cart_minutes,
-        welcome_message=payload.welcome_message
+        welcome_message=payload.welcome_message,
+        shipping_fee=payload.shipping_fee,
+        free_shipping_threshold=payload.free_shipping_threshold
     )
     if not updated:
         return JSONResponse(status_code=400, content={"ok": False, "message": "اطلاعات تنظیمات نامعتبر است."})
 
     return {"ok": True}
+
+
+@app.put("/admin/orders/{order_id}/fulfillment")
+def admin_update_order_fulfillment(
+    order_id: int,
+    payload: OrderFulfillmentRequest,
+    x_store_token: str = Header(default="")
+):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    ok, result = database.update_order_fulfillment(
+        order_id=order_id,
+        store_id=store["id"],
+        fulfillment_status=payload.fulfillment_status,
+        tracking_code=payload.tracking_code
+    )
+    if not ok:
+        return JSONResponse(status_code=400, content={"ok": False, "message": result})
+
+    updated_order = result
+    telegram_notified = False
+    cust_id = updated_order["customer_id"]
+    bot_token = store["telegram_bot_token"]
+
+    if cust_id.startswith("tg_") and bot_token:
+        raw_chat_id = cust_id.replace("tg_", "")
+        if raw_chat_id.isdigit():
+            store_title = store["store_name"]
+            rec_name = updated_order["recipient_name"] or "مشتری گرامی"
+            f_status = updated_order["fulfillment_status"]
+            t_code = updated_order["tracking_code"]
+
+            msg_text = ""
+            if f_status == "preparing":
+                msg_text = (
+                    f"{rec_name} عزیز،\n"
+                    f"سفارش #{order_id} شما در فروشگاه «{store_title}» در مرحله آماده‌سازی و بسته‌بندی قرار گرفت."
+                )
+            elif f_status == "shipped":
+                msg_text = (
+                    f"{rec_name} عزیز،\n"
+                    f"سفارش #{order_id} شما از فروشگاه «{store_title}» تحویل اداره پست شد!\n\n"
+                    f"کد رهگیری مرسوله پستی:\n{t_code}\n\n"
+                    "برای پیگیری لحظه‌ای وضعیت مرسوله خود به سامانه رهگیری شرکت پست مراجعه کنید:\n"
+                    "https://tracking.post.ir"
+                )
+            elif f_status == "delivered":
+                msg_text = (
+                    f"{rec_name} عزیز،\n"
+                    f"سفارش #{order_id} شما از فروشگاه «{store_title}» با موفقیت تحویل داده شد. از خرید شما سپاسگزاریم!"
+                )
+
+            if msg_text != "":
+                telegram_notified = telegram_bot.send_telegram_message(
+                    int(raw_chat_id),
+                    msg_text,
+                    bot_token=bot_token
+                )
+
+    return {
+        "ok": True,
+        "telegram_notified": telegram_notified,
+        "order": updated_order
+    }
 
 
 @app.post("/admin/discounts")
@@ -533,7 +610,7 @@ def web_store_checkout(payload: WebCheckoutRequest):
     subtotal_price = product["price"] * payload.quantity
     applied_code = ""
     applied_discount = 0
-    final_price = subtotal_price
+    net_items_price = subtotal_price
 
     raw_disc_code = str(payload.discount_code or "").strip()
     if raw_disc_code != "":
@@ -542,7 +619,10 @@ def web_store_checkout(payload: WebCheckoutRequest):
             return JSONResponse(status_code=400, content={"ok": False, "message": disc_res.get("message", "کد تخفیف نامعتبر است.")})
         applied_code = disc_res["code"]
         applied_discount = disc_res["discount_amount"]
-        final_price = disc_res["final_amount"]
+        net_items_price = disc_res["final_amount"]
+
+    shipping_cost = database.calculate_shipping_cost(store, net_items_price)
+    final_price = net_items_price + shipping_cost
 
     customer_key = f"web_{valid_phone}"
 
@@ -561,7 +641,8 @@ def web_store_checkout(payload: WebCheckoutRequest):
         postal_code=valid_postal,
         store_id=store["id"],
         discount_code=applied_code,
-        discount_amount=applied_discount
+        discount_amount=applied_discount,
+        shipping_cost=shipping_cost
     )
 
     callback_url = f"{config.BASE_URL}/payment/callback"
@@ -581,6 +662,7 @@ def web_store_checkout(payload: WebCheckoutRequest):
         return {
             "ok": True,
             "order_id": order_id,
+            "shipping_cost": shipping_cost,
             "total_amount": final_price,
             "payment_url": pay_link
         }
@@ -624,10 +706,13 @@ def track_web_order(order_id: str = "", phone: str = ""):
             "quantity": order["quantity"],
             "selected_color": order["selected_color"],
             "selected_size": order["selected_size"],
+            "shipping_cost": order["shipping_cost"],
             "total_amount": order["total_amount"],
             "discount_code": order["discount_code"],
             "discount_amount": order["discount_amount"],
             "status": order["status"],
+            "fulfillment_status": order["fulfillment_status"],
+            "tracking_code": order["tracking_code"],
             "ref_id": order["ref_id"],
             "payment_url": pay_url
         }
@@ -695,7 +780,7 @@ def zarinpal_callback(Authority: str = "", Status: str = ""):
                     f"گیرنده: {rec_name}\n"
                     f"مبلغ پرداختی: {order['total_amount']:,} تومان\n"
                     f"کد پیگیری بانکی: {ref_id}\n"
-                    "سفارش شما در صف ارسال پستی قرار گرفت."
+                    "سفارش شما در صف آماده‌سازی و ارسال پستی قرار گرفت."
                 )
                 telegram_bot.send_telegram_message(int(raw_chat_id), tg_notice, bot_token=bot_token)
 
