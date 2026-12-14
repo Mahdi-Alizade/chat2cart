@@ -111,7 +111,9 @@ def build_dashboard_summary(store):
             "zarinpal_merchant_id": store["zarinpal_merchant_id"],
             "zarinpal_sandbox": store["zarinpal_sandbox"],
             "abandoned_cart_minutes": store["abandoned_cart_minutes"],
-            "welcome_message": store["welcome_message"]
+            "welcome_message": store["welcome_message"],
+            "plan_type": store["plan_type"],
+            "max_orders_limit": store["max_orders_limit"]
         },
         "stats": {
             "total_revenue": total_revenue,
@@ -240,6 +242,18 @@ def render_dashboard_html():
             font-size: 12px;
             margin-top: 6px;
             text-decoration: none;
+            font-weight: bold;
+        }
+        .plan-pill {
+            display: inline-block;
+            background: #f0fdf4;
+            color: #15803d;
+            border: 1px solid #bbf7d0;
+            padding: 4px 10px;
+            border-radius: 8px;
+            font-size: 12px;
+            margin-top: 6px;
+            margin-right: 6px;
             font-weight: bold;
         }
         .stats-grid {
@@ -558,7 +572,10 @@ def render_dashboard_html():
     <div class="topbar">
         <div>
             <h1 id="topbarStoreName">پنل مدیریت فروشگاه</h1>
-            <a id="storeFrontLink" href="/" target="_blank" class="store-link-pill">مشاهده صفحه اختصاصی فروشگاه</a>
+            <div>
+                <a id="storeFrontLink" href="/" target="_blank" class="store-link-pill">مشاهده صفحه اختصاصی فروشگاه</a>
+                <span id="storePlanBadge" class="plan-pill">اشتراک فعال</span>
+            </div>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
             <button class="btn-warning" onclick="triggerAbandonedReminders()">ارسال یادآوری سبدهای رهاشده</button>
@@ -1037,6 +1054,13 @@ def render_dashboard_html():
         const linkEl = document.getElementById("storeFrontLink");
         linkEl.href = storeUrl;
         linkEl.textContent = "لینک فروشگاه اختصاصی شما: " + window.location.origin + storeUrl;
+
+        const planNames = { free: "پلن رایگان", pro: "پلن حرفه‌ای", enterprise: "پلن سازمانی" };
+        const planTitle = planNames[st.plan_type] || "پلن اشتراک";
+        const quotaText = st.max_orders_limit > 0
+            ? stats.total_orders_count + " از " + st.max_orders_limit + " سفارش مجاز"
+            : "سفارش نامحدود";
+        document.getElementById("storePlanBadge").textContent = planTitle + " (" + quotaText + ")";
 
         document.getElementById("setStoreName").value = st.store_name;
         document.getElementById("setTgToken").value = st.telegram_bot_token || "";
