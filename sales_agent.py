@@ -135,6 +135,10 @@ def finalize_order_and_payment(
     store_id=1,
     discount_code=""
 ):
+    can_order, quota_reason = database.check_store_can_accept_order(store_id)
+    if not can_order:
+        return quota_reason
+
     store = database.get_store_by_id(store_id)
     if store is None:
         return "اطلاعات این فروشگاه در سیستم یافت نشد."
