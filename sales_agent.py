@@ -78,12 +78,28 @@ def build_catalog_text(store_id=1):
     return "\n".join(lines)
 
 
+def build_shipping_policy_text(store):
+    if store is None:
+        return "هزینه ارسال: رایگان"
+
+    fee = store.get("shipping_fee", 0) or 0
+    threshold = store.get("free_shipping_threshold", 0) or 0
+
+    if fee <= 0:
+        return "هزینه ارسال: رایگان برای تمام سفارش‌ها"
+    if threshold > 0:
+        return f"هزینه ارسال پستی: {fee:,} تومان (ارسال رایگان برای خریدهای بالای {threshold:,} تومان)"
+    return f"هزینه ارسال پستی: {fee:,} تومان"
+
+
 def build_system_prompt(store_id=1):
     store = database.get_store_by_id(store_id)
     store_title = store["store_name"] if store is not None else "فروشگاه آنلاین"
     catalog_info = build_catalog_text(store_id=store_id)
+    shipping_info = build_shipping_policy_text(store)
     prompt = (
         f"تو دستیار فروش مودب و حرفه‌ای «{store_title}» هستی.\n"
+        f"{shipping_info}\n"
         "فقط بر اساس لیست محصولات زیر به سوالات مشتری پاسخ بده:\n"
         f"{catalog_info}\n\n"
         "قوانین:\n"
@@ -153,14 +169,17 @@ def finalize_order_and_payment(
     subtotal_price = product["price"] * qty
     applied_code = ""
     applied_discount = 0
-    final_price = subtotal_price
+    net_items_price = subtotal_price
 
     if str(discount_code or "").strip() != "":
         disc_res = database.validate_discount_code(store_id, discount_code, subtotal_price)
         if disc_res.get("ok") is True:
             applied_code = disc_res["code"]
             applied_discount = disc_res["discount_amount"]
-            final_price = disc_res["final_amount"]
+            net_items_price = disc_res["final_amount"]
+
+    shipping_cost = database.calculate_shipping_cost(store, net_items_price)
+    final_price = net_items_price + shipping_cost
 
     order_id = database.create_order(
         customer_id=customer_id,
@@ -177,7 +196,8 @@ def finalize_order_and_payment(
         postal_code=postal_code,
         store_id=store_id,
         discount_code=applied_code,
-        discount_amount=applied_discount
+        discount_amount=applied_discount,
+        shipping_cost=shipping_cost
     )
 
     callback = f"{config.BASE_URL}/payment/callback"
@@ -198,16 +218,15 @@ def finalize_order_and_payment(
 
         color_label = selected_color if selected_color != "" else "-"
         size_label = selected_size if selected_size != "" else "-"
+        shipping_label = f"{shipping_cost:,} تومان" if shipping_cost > 0 else "رایگان"
 
-        price_lines = ""
+        price_lines = f"مبلغ محصولات: {subtotal_price:,} تومان\n"
         if applied_discount > 0:
-            price_lines = (
-                f"مبلغ کل: {subtotal_price:,} تومان\n"
-                f"کد تخفیف ({applied_code}): {applied_discount:,}- تومان\n"
-                f"مبلغ قابل پرداخت: {final_price:,} تومان\n\n"
-            )
-        else:
-            price_lines = f"مبلغ قابل پرداخت: {final_price:,} تومان\n\n"
+            price_lines = price_lines + f"کد تخفیف ({applied_code}): {applied_discount:,}- تومان\n"
+        price_lines = price_lines + (
+            f"هزینه ارسال پستی: {shipping_label}\n"
+            f"مبلغ قابل پرداخت: {final_price:,} تومان\n\n"
+        )
 
         invoice_msg = (
             f"سفارش شما در «{store['store_name']}» ثبت شد (شماره سفارش: #{order_id})\n\n"
