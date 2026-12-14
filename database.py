@@ -69,14 +69,22 @@ def init_db():
             abandoned_cart_minutes INTEGER DEFAULT 30,
             is_active INTEGER DEFAULT 1,
             created_at TEXT,
-            welcome_message TEXT
+            welcome_message TEXT,
+            plan_type TEXT DEFAULT 'free',
+            max_orders_limit INTEGER DEFAULT 50
         )
     """)
 
-    try:
-        cursor.execute("ALTER TABLE stores ADD COLUMN welcome_message TEXT")
-    except sqlite3.OperationalError:
-        pass
+    store_migrations = [
+        "ALTER TABLE stores ADD COLUMN welcome_message TEXT",
+        "ALTER TABLE stores ADD COLUMN plan_type TEXT DEFAULT 'free'",
+        "ALTER TABLE stores ADD COLUMN max_orders_limit INTEGER DEFAULT 50"
+    ]
+    for st_sql in store_migrations:
+        try:
+            cursor.execute(st_sql)
+        except sqlite3.OperationalError:
+            pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS discount_codes (
@@ -236,8 +244,9 @@ def init_db():
             INSERT INTO stores (
                 slug, store_name, owner_name, email, password_hash, api_token,
                 telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-                abandoned_cart_minutes, is_active, created_at, welcome_message
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                abandoned_cart_minutes, is_active, created_at, welcome_message,
+                plan_type, max_orders_limit
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "default",
@@ -252,9 +261,16 @@ def init_db():
                 default_abandoned,
                 1,
                 now_utc_str,
-                ""
+                "",
+                "enterprise",
+                0
             )
         )
+
+    cursor.execute("UPDATE stores SET plan_type = 'enterprise' WHERE id = 1 AND (plan_type IS NULL OR plan_type = '')")
+    cursor.execute("UPDATE stores SET max_orders_limit = 0 WHERE id = 1 AND max_orders_limit IS NULL")
+    cursor.execute("UPDATE stores SET plan_type = 'free' WHERE plan_type IS NULL OR plan_type = ''")
+    cursor.execute("UPDATE stores SET max_orders_limit = 50 WHERE max_orders_limit IS NULL")
 
     cursor.execute("UPDATE products SET store_id = 1 WHERE store_id IS NULL")
     cursor.execute("UPDATE orders SET store_id = 1 WHERE store_id IS NULL")
@@ -295,7 +311,9 @@ def row_to_store_dict(row):
         "abandoned_cart_minutes": row[10] if row[10] is not None else 30,
         "is_active": row[11] if row[11] is not None else 1,
         "created_at": row[12] or "",
-        "welcome_message": row[13] or ""
+        "welcome_message": row[13] or "",
+        "plan_type": row[14] or "free",
+        "max_orders_limit": row[15] if row[15] is not None else 50
     }
 
 
@@ -336,8 +354,9 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
         INSERT INTO stores (
             slug, store_name, owner_name, email, password_hash, api_token,
             telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-            abandoned_cart_minutes, is_active, created_at, welcome_message
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            abandoned_cart_minutes, is_active, created_at, welcome_message,
+            plan_type, max_orders_limit
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_slug,
@@ -352,7 +371,9 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
             30,
             1,
             now_str,
-            ""
+            "",
+            "free",
+            50
         )
     )
     new_store_id = cursor.lastrowid
@@ -371,7 +392,8 @@ def authenticate_store(email, password):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at, welcome_message
+               abandoned_cart_minutes, is_active, created_at, welcome_message,
+               plan_type, max_orders_limit
         FROM stores
         WHERE email = ?
         """,
@@ -399,7 +421,8 @@ def get_store_by_token(api_token):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at, welcome_message
+               abandoned_cart_minutes, is_active, created_at, welcome_message,
+               plan_type, max_orders_limit
         FROM stores
         WHERE api_token = ? AND is_active = 1
         """,
@@ -417,7 +440,8 @@ def get_store_by_id(store_id):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at, welcome_message
+               abandoned_cart_minutes, is_active, created_at, welcome_message,
+               plan_type, max_orders_limit
         FROM stores
         WHERE id = ?
         """,
@@ -439,7 +463,8 @@ def get_store_by_slug(slug):
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at, welcome_message
+               abandoned_cart_minutes, is_active, created_at, welcome_message,
+               plan_type, max_orders_limit
         FROM stores
         WHERE slug = ? AND is_active = 1
         """,
@@ -484,7 +509,8 @@ def get_all_stores_internal():
         """
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
-               abandoned_cart_minutes, is_active, created_at, welcome_message
+               abandoned_cart_minutes, is_active, created_at, welcome_message,
+               plan_type, max_orders_limit
         FROM stores
         ORDER BY id ASC
         """
@@ -541,6 +567,130 @@ def update_store_settings(
     conn.commit()
     conn.close()
     return updated > 0
+
+
+# --- Super Admin & SaaS Subscription Management ---
+
+def check_store_can_accept_order(store_id):
+    store = get_store_by_id(store_id)
+    if store is None:
+        return False, "فروشگاه مورد نظر یافت نشد."
+    if store["is_active"] != 1:
+        return False, "این فروشگاه در حال حاضر غیرفعال است و امکان ثبت سفارش ندارد."
+
+    limit_val = store["max_orders_limit"]
+    if limit_val > 0:
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM orders WHERE store_id = ?", (store_id,))
+        current_orders = cursor.fetchone()[0]
+        conn.close()
+
+        if current_orders >= limit_val:
+            return False, "سقف تعداد سفارش‌های مجاز این فروشگاه در پلن فعلی تکمیل شده است."
+
+    return True, ""
+
+
+def update_store_plan_and_status(store_id, is_active, plan_type, max_orders_limit):
+    allowed_plans = ("free", "pro", "enterprise")
+    clean_plan = str(plan_type or "free").strip().lower()
+    if clean_plan not in allowed_plans:
+        return False, "نوع پلن انتخابی معتبر نیست."
+
+    active_int = 1 if is_active else 0
+    safe_limit = max_orders_limit if max_orders_limit >= 0 else 0
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        UPDATE stores
+        SET is_active = ?,
+            plan_type = ?,
+            max_orders_limit = ?
+        WHERE id = ?
+        """,
+        (active_int, clean_plan, safe_limit, store_id)
+    )
+    updated = cursor.rowcount
+    conn.commit()
+    conn.close()
+
+    if updated == 0:
+        return False, "فروشگاه یافت نشد."
+    return True, "تغییرات با موفقیت اعمال شد."
+
+
+def get_super_admin_overview():
+    stores = get_all_stores_internal()
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    total_platform_revenue = 0
+    total_platform_paid_orders = 0
+    total_platform_orders = 0
+    total_platform_products = 0
+    active_stores_count = 0
+
+    enriched_stores = []
+    for st in stores:
+        st_id = st["id"]
+        if st["is_active"] == 1:
+            active_stores_count = active_stores_count + 1
+
+        cursor.execute("SELECT COUNT(*) FROM products WHERE store_id = ?", (st_id,))
+        prod_count = cursor.fetchone()[0]
+
+        cursor.execute("SELECT COUNT(*) FROM orders WHERE store_id = ?", (st_id,))
+        ord_count = cursor.fetchone()[0]
+
+        cursor.execute(
+            "SELECT COUNT(*), COALESCE(SUM(total_amount), 0) FROM orders WHERE store_id = ? AND status = 'paid'",
+            (st_id,)
+        )
+        paid_row = cursor.fetchone()
+        paid_count = paid_row[0] or 0
+        st_revenue = paid_row[1] or 0
+
+        total_platform_revenue = total_platform_revenue + st_revenue
+        total_platform_paid_orders = total_platform_paid_orders + paid_count
+        total_platform_orders = total_platform_orders + ord_count
+        total_platform_products = total_platform_products + prod_count
+
+        has_tg = bool(st["telegram_bot_token"] and "your_" not in st["telegram_bot_token"] and len(st["telegram_bot_token"]) > 10)
+
+        enriched_stores.append({
+            "id": st_id,
+            "slug": st["slug"],
+            "store_name": st["store_name"],
+            "owner_name": st["owner_name"],
+            "email": st["email"],
+            "is_active": st["is_active"],
+            "plan_type": st["plan_type"],
+            "max_orders_limit": st["max_orders_limit"],
+            "created_at": st["created_at"],
+            "has_telegram_bot": has_tg,
+            "products_count": prod_count,
+            "orders_count": ord_count,
+            "paid_orders_count": paid_count,
+            "revenue": st_revenue
+        })
+
+    conn.close()
+
+    return {
+        "stats": {
+            "total_stores": len(stores),
+            "active_stores": active_stores_count,
+            "suspended_stores": len(stores) - active_stores_count,
+            "platform_revenue": total_platform_revenue,
+            "platform_paid_orders": total_platform_paid_orders,
+            "platform_total_orders": total_platform_orders,
+            "platform_products": total_platform_products
+        },
+        "stores": enriched_stores
+    }
 
 
 # --- Discount Codes Management ---
