@@ -171,7 +171,8 @@ def init_db():
             shipping_cost INTEGER DEFAULT 0,
             fulfillment_status TEXT DEFAULT 'pending_payment',
             tracking_code TEXT,
-            shipped_at TEXT
+            shipped_at TEXT,
+            items_summary TEXT DEFAULT ''
         )
     """)
 
@@ -193,13 +194,40 @@ def init_db():
         "ALTER TABLE orders ADD COLUMN shipping_cost INTEGER DEFAULT 0",
         "ALTER TABLE orders ADD COLUMN fulfillment_status TEXT DEFAULT 'pending_payment'",
         "ALTER TABLE orders ADD COLUMN tracking_code TEXT",
-        "ALTER TABLE orders ADD COLUMN shipped_at TEXT"
+        "ALTER TABLE orders ADD COLUMN shipped_at TEXT",
+        "ALTER TABLE orders ADD COLUMN items_summary TEXT DEFAULT ''"
     ]
     for alter_sql in order_migrations:
         try:
             cursor.execute(alter_sql)
         except sqlite3.OperationalError:
             pass
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS order_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            product_id INTEGER NOT NULL,
+            product_name TEXT NOT NULL,
+            unit_price INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            selected_color TEXT DEFAULT '',
+            selected_size TEXT DEFAULT ''
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cart_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            store_id INTEGER NOT NULL,
+            customer_id TEXT NOT NULL,
+            product_id INTEGER NOT NULL,
+            quantity INTEGER NOT NULL,
+            selected_color TEXT DEFAULT '',
+            selected_size TEXT DEFAULT '',
+            created_at TEXT
+        )
+    """)
 
     now_utc_str = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     cursor.execute(
@@ -209,6 +237,7 @@ def init_db():
     cursor.execute("UPDATE orders SET reminder_sent = 0 WHERE reminder_sent IS NULL")
     cursor.execute("UPDATE orders SET discount_amount = 0 WHERE discount_amount IS NULL")
     cursor.execute("UPDATE orders SET shipping_cost = 0 WHERE shipping_cost IS NULL")
+    cursor.execute("UPDATE orders SET items_summary = '' WHERE items_summary IS NULL")
     cursor.execute(
         "UPDATE orders SET fulfillment_status = 'preparing' WHERE status = 'paid' AND (fulfillment_status IS NULL OR fulfillment_status = '' OR fulfillment_status = 'pending_payment')"
     )
@@ -1095,6 +1124,141 @@ def delete_product(product_id, store_id=None):
     return deleted_rows > 0
 
 
+# --- Multi-Item Shopping Cart Management ---
+
+def add_item_to_cart(store_id, customer_id, product_id, quantity, selected_color="", selected_size=""):
+    product = get_product_by_id(product_id, store_id=store_id)
+    if product is None:
+        return False, "محصول مورد نظر یافت نشد."
+
+    if quantity <= 0:
+        return False, "تعداد محصول باید حداقل ۱ عدد باشد."
+
+    clean_color = str(selected_color or "").strip()
+    clean_size = str(selected_size or "").strip()
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT COALESCE(SUM(quantity), 0) FROM cart_items WHERE store_id = ? AND customer_id = ? AND product_id = ?",
+        (store_id, customer_id, product_id)
+    )
+    already_in_cart_total = cursor.fetchone()[0] or 0
+
+    if already_in_cart_total + quantity > product["stock"]:
+        remaining = max(0, product["stock"] - already_in_cart_total)
+        conn.close()
+        return False, f"موجودی انبار برای «{product['name']}» فقط {product['stock']} عدد است (شما قبلاً {already_in_cart_total} عدد در سبد دارید و حداکثر {remaining} عدد دیگر می‌توانید اضافه کنید)."
+
+    cursor.execute(
+        """
+        SELECT id, quantity
+        FROM cart_items
+        WHERE store_id = ? AND customer_id = ? AND product_id = ? AND selected_color = ? AND selected_size = ?
+        """,
+        (store_id, customer_id, product_id, clean_color, clean_size)
+    )
+    existing_row = cursor.fetchone()
+
+    if existing_row is not None:
+        new_qty = existing_row[1] + quantity
+        cursor.execute(
+            "UPDATE cart_items SET quantity = ? WHERE id = ?",
+            (new_qty, existing_row[0])
+        )
+    else:
+        now_str = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute(
+            """
+            INSERT INTO cart_items (store_id, customer_id, product_id, quantity, selected_color, selected_size, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (store_id, customer_id, product_id, quantity, clean_color, clean_size, now_str)
+        )
+        new_qty = quantity
+
+    conn.commit()
+    conn.close()
+    return True, new_qty
+
+
+def get_customer_cart(store_id, customer_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, product_id, quantity, selected_color, selected_size
+        FROM cart_items
+        WHERE store_id = ? AND customer_id = ?
+        ORDER BY id ASC
+        """,
+        (store_id, customer_id)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    cart_list = []
+    for r in rows:
+        prod = get_product_by_id(r[1], store_id=store_id)
+        if prod is None:
+            continue
+        unit_price = prod["price"]
+        qty = r[2]
+        cart_list.append({
+            "id": r[0],
+            "product_id": r[1],
+            "product_name": prod["name"],
+            "unit_price": unit_price,
+            "quantity": qty,
+            "selected_color": r[3] or "",
+            "selected_size": r[4] or "",
+            "line_total": unit_price * qty,
+            "stock": prod["stock"]
+        })
+
+    return cart_list
+
+
+def remove_cart_item(store_id, customer_id, cart_item_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM cart_items WHERE id = ? AND store_id = ? AND customer_id = ?",
+        (cart_item_id, store_id, customer_id)
+    )
+    deleted = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return deleted > 0
+
+
+def clear_customer_cart(store_id, customer_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM cart_items WHERE store_id = ? AND customer_id = ?",
+        (store_id, customer_id)
+    )
+    conn.commit()
+    conn.close()
+
+
+def format_items_summary_text(items_list):
+    if not items_list:
+        return ""
+    parts = []
+    for it in items_list:
+        meta = []
+        if it.get("selected_color"):
+            meta.append(f"رنگ: {it['selected_color']}")
+        if it.get("selected_size"):
+            meta.append(f"سایز: {it['selected_size']}")
+        meta_str = f" ({' | '.join(meta)})" if meta else ""
+        parts.append(f"{it['product_name']}{meta_str} × {it['quantity']} عدد")
+    return " + ".join(parts)
+
+
 # --- Chat & Checkout Sessions ---
 
 def save_chat_message(customer_id, role, message_text, store_id=1):
@@ -1302,6 +1466,126 @@ def clear_checkout_session(customer_id, store_id=1):
 
 # --- Orders & Fulfillment Management ---
 
+def get_order_items(order_id):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, product_id, product_name, unit_price, quantity, selected_color, selected_size
+        FROM order_items
+        WHERE order_id = ?
+        ORDER BY id ASC
+        """,
+        (order_id,)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    items = []
+    for r in rows:
+        items.append({
+            "id": r[0],
+            "product_id": r[1],
+            "product_name": r[2],
+            "unit_price": r[3],
+            "quantity": r[4],
+            "selected_color": r[5] or "",
+            "selected_size": r[6] or "",
+            "line_total": r[3] * r[4]
+        })
+    return items
+
+
+def create_order_from_cart(
+    customer_id,
+    cart_items,
+    total_amount,
+    recipient_name="",
+    phone_number="",
+    province="",
+    city="",
+    shipping_address="",
+    postal_code="",
+    store_id=1,
+    discount_code="",
+    discount_amount=0,
+    shipping_cost=0
+):
+    first_item = cart_items[0]
+    total_qty = sum(it["quantity"] for it in cart_items)
+    summary_str = format_items_summary_text(cart_items)
+
+    if len(cart_items) == 1:
+        main_color = first_item.get("selected_color", "")
+        main_size = first_item.get("selected_size", "")
+    else:
+        main_color = "چندمحصولی"
+        main_size = ""
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    created_time = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    cursor.execute(
+        """
+        INSERT INTO orders (
+            store_id, customer_id, product_id, quantity, total_amount, status,
+            selected_color, selected_size, recipient_name, phone_number,
+            province, city, shipping_address, postal_code, created_at, reminder_sent,
+            discount_code, discount_amount, shipping_cost, fulfillment_status, tracking_code, shipped_at,
+            items_summary
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            store_id,
+            customer_id,
+            first_item["product_id"],
+            total_qty,
+            total_amount,
+            "pending",
+            main_color,
+            main_size,
+            recipient_name,
+            phone_number,
+            province,
+            city,
+            shipping_address,
+            postal_code,
+            created_time,
+            0,
+            discount_code,
+            discount_amount,
+            shipping_cost,
+            "pending_payment",
+            "",
+            "",
+            summary_str
+        )
+    )
+    new_order_id = cursor.lastrowid
+
+    for item in cart_items:
+        cursor.execute(
+            """
+            INSERT INTO order_items (
+                order_id, product_id, product_name, unit_price, quantity, selected_color, selected_size
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_order_id,
+                item["product_id"],
+                item["product_name"],
+                item["unit_price"],
+                item["quantity"],
+                item.get("selected_color", ""),
+                item.get("selected_size", "")
+            )
+        )
+
+    conn.commit()
+    conn.close()
+    return new_order_id
+
+
 def create_order(
     customer_id,
     product_id,
@@ -1320,47 +1604,33 @@ def create_order(
     discount_amount=0,
     shipping_cost=0
 ):
-    conn = get_connection()
-    cursor = conn.cursor()
-    created_time = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-    cursor.execute(
-        """
-        INSERT INTO orders (
-            store_id, customer_id, product_id, quantity, total_amount, status,
-            selected_color, selected_size, recipient_name, phone_number,
-            province, city, shipping_address, postal_code, created_at, reminder_sent,
-            discount_code, discount_amount, shipping_cost, fulfillment_status, tracking_code, shipped_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            store_id,
-            customer_id,
-            product_id,
-            quantity,
-            total_amount,
-            "pending",
-            selected_color,
-            selected_size,
-            recipient_name,
-            phone_number,
-            province,
-            city,
-            shipping_address,
-            postal_code,
-            created_time,
-            0,
-            discount_code,
-            discount_amount,
-            shipping_cost,
-            "pending_payment",
-            "",
-            ""
-        )
+    prod = get_product_by_id(product_id, store_id=store_id)
+    prod_name = prod["name"] if prod is not None else "محصول"
+    unit_price = prod["price"] if prod is not None else int(total_amount / max(1, quantity))
+
+    single_item_list = [{
+        "product_id": product_id,
+        "product_name": prod_name,
+        "unit_price": unit_price,
+        "quantity": quantity,
+        "selected_color": selected_color,
+        "selected_size": selected_size
+    }]
+    return create_order_from_cart(
+        customer_id=customer_id,
+        cart_items=single_item_list,
+        total_amount=total_amount,
+        recipient_name=recipient_name,
+        phone_number=phone_number,
+        province=province,
+        city=city,
+        shipping_address=shipping_address,
+        postal_code=postal_code,
+        store_id=store_id,
+        discount_code=discount_code,
+        discount_amount=discount_amount,
+        shipping_cost=shipping_cost
     )
-    new_order_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return new_order_id
 
 
 def set_order_authority(order_id, authority):
@@ -1382,7 +1652,7 @@ def get_order_by_id(order_id):
         SELECT id, store_id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
                shipping_address, postal_code, discount_code, discount_amount,
-               shipping_cost, fulfillment_status, tracking_code, shipped_at
+               shipping_cost, fulfillment_status, tracking_code, shipped_at, items_summary
         FROM orders
         WHERE id = ?
         """,
@@ -1394,6 +1664,7 @@ def get_order_by_id(order_id):
     if row is None:
         return None
 
+    items = get_order_items(row[0])
     return {
         "id": row[0],
         "store_id": row[1] or 1,
@@ -1417,7 +1688,9 @@ def get_order_by_id(order_id):
         "shipping_cost": row[19] or 0,
         "fulfillment_status": row[20] or ("preparing" if row[6] == "paid" else "pending_payment"),
         "tracking_code": row[21] or "",
-        "shipped_at": row[22] or ""
+        "shipped_at": row[22] or "",
+        "items_summary": row[23] or "",
+        "items": items
     }
 
 
@@ -1429,7 +1702,7 @@ def get_order_by_authority(authority):
         SELECT id, store_id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
                shipping_address, postal_code, discount_code, discount_amount,
-               shipping_cost, fulfillment_status, tracking_code, shipped_at
+               shipping_cost, fulfillment_status, tracking_code, shipped_at, items_summary
         FROM orders
         WHERE authority = ?
         """,
@@ -1441,6 +1714,7 @@ def get_order_by_authority(authority):
     if row is None:
         return None
 
+    items = get_order_items(row[0])
     return {
         "id": row[0],
         "store_id": row[1] or 1,
@@ -1464,7 +1738,9 @@ def get_order_by_authority(authority):
         "shipping_cost": row[19] or 0,
         "fulfillment_status": row[20] or ("preparing" if row[6] == "paid" else "pending_payment"),
         "tracking_code": row[21] or "",
-        "shipped_at": row[22] or ""
+        "shipped_at": row[22] or "",
+        "items_summary": row[23] or "",
+        "items": items
     }
 
 
@@ -1498,9 +1774,22 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
     )
 
     cursor.execute(
-        "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
-        (qty, prod_id, qty)
+        "SELECT product_id, quantity FROM order_items WHERE order_id = ?",
+        (order_id,)
     )
+    item_rows = cursor.fetchall()
+
+    if len(item_rows) > 0:
+        for ir in item_rows:
+            cursor.execute(
+                "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
+                (ir[1], ir[0], ir[1])
+            )
+    else:
+        cursor.execute(
+            "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
+            (qty, prod_id, qty)
+        )
 
     if disc_code != "":
         cursor.execute(
@@ -1613,7 +1902,7 @@ def get_all_orders(store_id=1):
         SELECT id, customer_id, product_id, quantity, total_amount, status, authority, ref_id,
                selected_color, selected_size, recipient_name, phone_number, province, city,
                shipping_address, postal_code, created_at, reminder_sent, discount_code, discount_amount,
-               shipping_cost, fulfillment_status, tracking_code, shipped_at
+               shipping_cost, fulfillment_status, tracking_code, shipped_at, items_summary
         FROM orders
         WHERE store_id = ?
         ORDER BY id DESC
@@ -1625,6 +1914,7 @@ def get_all_orders(store_id=1):
 
     orders_list = []
     for r in rows:
+        items = get_order_items(r[0])
         orders_list.append({
             "id": r[0],
             "customer_id": r[1],
@@ -1649,7 +1939,9 @@ def get_all_orders(store_id=1):
             "shipping_cost": r[20] or 0,
             "fulfillment_status": r[21] or ("preparing" if r[5] == "paid" else "pending_payment"),
             "tracking_code": r[22] or "",
-            "shipped_at": r[23] or ""
+            "shipped_at": r[23] or "",
+            "items_summary": r[24] or "",
+            "items": items
         })
 
     return orders_list
@@ -1662,7 +1954,7 @@ def get_orders_by_customer(customer_id, store_id=1):
         """
         SELECT id, product_id, quantity, total_amount, status, ref_id,
                selected_color, selected_size, recipient_name, province, city, shipping_address,
-               shipping_cost, fulfillment_status, tracking_code
+               shipping_cost, fulfillment_status, tracking_code, items_summary
         FROM orders
         WHERE store_id = ? AND customer_id = ?
         ORDER BY id DESC
@@ -1690,7 +1982,8 @@ def get_orders_by_customer(customer_id, store_id=1):
             "shipping_address": r[11] or "",
             "shipping_cost": r[12] or 0,
             "fulfillment_status": r[13] or ("preparing" if r[4] == "paid" else "pending_payment"),
-            "tracking_code": r[14] or ""
+            "tracking_code": r[14] or "",
+            "items_summary": r[15] or ""
         })
 
     return user_orders
