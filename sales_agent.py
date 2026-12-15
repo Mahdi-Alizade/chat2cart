@@ -1,4 +1,5 @@
 import json
+import re
 from openai import OpenAI
 import config
 import database
@@ -12,10 +13,27 @@ def normalize_digits(raw_text):
         "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4",
         "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9"
     }
-    converted = raw_text
+    converted = str(raw_text or "")
     for src_char, dst_char in digit_map.items():
         converted = converted.replace(src_char, dst_char)
     return converted
+
+
+def normalize_persian_text(raw_text):
+    text = normalize_digits(raw_text).lower()
+    char_map = {
+        "ي": "ی",
+        "ك": "ک",
+        "ة": "ه",
+        "أ": "ا",
+        "إ": "ا",
+        "آ": "ا",
+        "\u200c": " "
+    }
+    for src_char, dst_char in char_map.items():
+        text = text.replace(src_char, dst_char)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
 
 
 def validate_mobile_number(raw_phone):
@@ -42,8 +60,22 @@ def validate_postal_code(raw_postal):
 
 
 def parse_positive_quantity(raw_text):
-    normalized = normalize_digits(raw_text)
-    cleaned = normalized.replace("تا", " ").replace("عدد", " ").strip()
+    normalized = normalize_persian_text(raw_text)
+    word_numbers = {
+        "یک": 1,
+        "یه": 1,
+        "دو": 2,
+        "سه": 3,
+        "چهار": 4,
+        "پنج": 5,
+        "شش": 6,
+        "هفت": 7,
+        "هشت": 8,
+        "نه": 9,
+        "ده": 10
+    }
+
+    cleaned = normalized.replace("تا", " ").replace("عدد", " ").replace("دونه", " ").strip()
     if cleaned.isdigit():
         num_val = int(cleaned)
         if num_val > 0:
@@ -56,8 +88,65 @@ def parse_positive_quantity(raw_text):
             num_val = int(token)
             if num_val > 0:
                 return num_val
+        if token in word_numbers:
+            return word_numbers[token]
 
     return 0
+
+
+def match_option_from_list(raw_value, available_options):
+    if not raw_value or not available_options:
+        return ""
+
+    norm_input = normalize_persian_text(raw_value)
+    if norm_input == "":
+        return ""
+
+    for opt in available_options:
+        if normalize_persian_text(opt) == norm_input:
+            return opt
+
+    for opt in available_options:
+        norm_opt = normalize_persian_text(opt)
+        if norm_opt in norm_input or norm_input in norm_opt:
+            return opt
+
+    return ""
+
+
+def find_complementary_product(primary_product_id, store_id=1, preferred_product_id=None):
+    all_products = database.get_all_products(store_id=store_id)
+    in_stock_others = [
+        p for p in all_products
+        if p["id"] != primary_product_id and p["stock"] > 0
+    ]
+
+    if len(in_stock_others) == 0:
+        return None
+
+    if preferred_product_id is not None:
+        for item in in_stock_others:
+            if item["id"] == preferred_product_id:
+                return item
+
+    return in_stock_others[0]
+
+
+def format_cross_sell_block(comp_product):
+    if comp_product is None:
+        return ""
+
+    details = []
+    if comp_product["colors"] != "":
+        details.append(f"رنگ‌ها: {comp_product['colors']}")
+    if comp_product["sizes"] != "":
+        details.append(f"سایزها: {comp_product['sizes']}")
+
+    extra_info = f" ({' | '.join(details)})" if details else ""
+    return (
+        "\n\nپیشنهاد محصول مکمل برای تکمیل خرید شما:\n"
+        f"• {comp_product['name']} — قیمت: {comp_product['price']:,} تومان{extra_info}"
+    )
 
 
 def build_catalog_text(store_id=1):
@@ -70,7 +159,7 @@ def build_catalog_text(store_id=1):
         colors_str = p["colors"] if p["colors"] != "" else "تک‌رنگ"
         sizes_str = p["sizes"] if p["sizes"] != "" else "تک‌سایز"
         line = (
-            f"کد محصول: {p['id']} | نام: {p['name']} | قیمت: {p['price']} تومان | "
+            f"کد محصول (product_id): {p['id']} | نام: {p['name']} | قیمت: {p['price']} تومان | "
             f"موجودی: {p['stock']} عدد | رنگ‌ها: {colors_str} | سایزها: {sizes_str} | توضیحات: {p['description']}"
         )
         lines.append(line)
@@ -98,14 +187,18 @@ def build_system_prompt(store_id=1):
     catalog_info = build_catalog_text(store_id=store_id)
     shipping_info = build_shipping_policy_text(store)
     prompt = (
-        f"تو دستیار فروش مودب و حرفه‌ای «{store_title}» هستی.\n"
+        f"تو دستیار فروش مودب، هوشمند و حرفه‌ای «{store_title}» هستی.\n"
         f"{shipping_info}\n"
         "فقط بر اساس لیست محصولات زیر به سوالات مشتری پاسخ بده:\n"
         f"{catalog_info}\n\n"
-        "قوانین:\n"
-        "1. کوتاه و محترمانه به زبان فارسی بنویس.\n"
-        "2. برای ثبت سفارش، مشتری را راهنمایی کن که از دکمه‌های شیشه‌ای محصول مورد نظرش را انتخاب کند.\n"
-        '3. در انتهای پیام خود همیشه بنویس: ###ORDER_JSON### {"ready_to_buy": false}'
+        "قوانین بسیار مهم:\n"
+        "1. کوتاه، صمیمی و محترمانه به زبان فارسی بنویس.\n"
+        "2. وقتی مشتری درباره یک محصول سوال می‌پرسد، علاوه بر پاسخ دقیق، یک محصول مکمل موجود در انبار را هم با ذکر قیمت به او پیشنهاد بده.\n"
+        "3. اگر مشتری در پیام خود قصد خرید مستقیم داشت (مثلا نوشت «۲ تا هودی طوسی سایز XL می‌خوام» یا «یه تی‌شرت مشکی ثبت کن»)، "
+        "در متن پاسخ تایید کن که سفارش را شروع می‌کنی و در JSON انتهایی مقدار ready_to_buy را true بگذار و فیلدهای product_id، quantity، color و size را در صورت ذکر شدن استخراج کن.\n"
+        "4. اگر مشتری فقط سوال می‌پرسد و هنوز قصد ثبت سفارش ندارد، ready_to_buy را false بگذار.\n"
+        "5. در انتهای پیام خود همیشه دقیقا این ساختار را بدون بلوک کد اضافه بنویس:\n"
+        '###ORDER_JSON### {"ready_to_buy": false, "product_id": null, "quantity": null, "color": "", "size": "", "cross_sell_product_id": null}'
     )
     return prompt
 
@@ -121,6 +214,8 @@ def parse_llm_response(raw_output):
     parts = raw_output.split(marker, 1)
     clean_text = parts[0].strip()
     json_part = parts[1].strip()
+    json_part = re.sub(r"^```(?:json)?", "", json_part, flags=re.IGNORECASE).strip()
+    json_part = re.sub(r"```$", "", json_part).strip()
 
     order_data = {"ready_to_buy": False}
     try:
@@ -134,6 +229,180 @@ def parse_llm_response(raw_output):
         "reply_text": clean_text,
         "order_intent": order_data
     }
+
+
+def extract_fallback_purchase_intent(user_message, store_id=1):
+    norm_msg = normalize_persian_text(user_message)
+    buy_keywords = [
+        "میخوام", "می خوام", "بخرم", "خرید", "سفارش", "ثبت کن",
+        "بده", "لازم دارم", "انتخاب", "میخواهم", "می خواهم"
+    ]
+    has_buy_verb = any(kw in norm_msg for kw in buy_keywords)
+    if not has_buy_verb:
+        return None
+
+    products = database.get_all_products(store_id=store_id)
+    matched_product = None
+    best_score = 0
+
+    for prod in products:
+        norm_prod_name = normalize_persian_text(prod["name"])
+        if norm_prod_name in norm_msg:
+            matched_product = prod
+            best_score = 100
+            break
+
+        tokens = [t for t in norm_prod_name.split(" ") if len(t) >= 3]
+        score = sum(1 for t in tokens if t in norm_msg)
+        if score > best_score:
+            best_score = score
+            matched_product = prod
+
+    if matched_product is None or best_score == 0:
+        return None
+
+    detected_color = ""
+    for c in matched_product["color_list"]:
+        if normalize_persian_text(c) in norm_msg:
+            detected_color = c
+            break
+
+    detected_size = ""
+    msg_tokens = set(norm_msg.split(" "))
+    for s in matched_product["size_list"]:
+        norm_s = normalize_persian_text(s)
+        if norm_s in msg_tokens or norm_s in norm_msg:
+            detected_size = s
+            break
+
+    qty_match = re.search(
+        r"(\d+|یک|یه|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده)\s*(?:تا|عدد|دونه)?",
+        norm_msg
+    )
+    detected_qty = parse_positive_quantity(qty_match.group(1)) if qty_match else 0
+
+    return {
+        "ready_to_buy": True,
+        "product_id": matched_product["id"],
+        "quantity": detected_qty if detected_qty > 0 else None,
+        "color": detected_color,
+        "size": detected_size,
+        "cross_sell_product_id": None
+    }
+
+
+def initiate_smart_checkout(customer_id, intent_data, store_id=1, ai_intro_text=""):
+    can_order, quota_reason = database.check_store_can_accept_order(store_id)
+    if not can_order:
+        return quota_reason
+
+    raw_prod_id = intent_data.get("product_id")
+    if raw_prod_id is None:
+        return ""
+
+    try:
+        product_id = int(raw_prod_id)
+    except Exception:
+        return ""
+
+    product = database.get_product_by_id(product_id, store_id=store_id)
+    if product is None:
+        return "محصول مورد نظر در فروشگاه یافت نشد. لطفا از لیست محصولات انتخاب کنید."
+
+    preferred_cross_id = None
+    try:
+        if intent_data.get("cross_sell_product_id") is not None:
+            preferred_cross_id = int(intent_data.get("cross_sell_product_id"))
+    except Exception:
+        preferred_cross_id = None
+
+    comp_product = find_complementary_product(
+        primary_product_id=product["id"],
+        store_id=store_id,
+        preferred_product_id=preferred_cross_id
+    )
+    cross_sell_text = format_cross_sell_block(comp_product)
+
+    if product["stock"] <= 0:
+        alt_msg = f"متاسفانه موجودی «{product['name']}» در حال حاضر به اتمام رسیده است."
+        if comp_product is not None:
+            alt_msg = alt_msg + f"\nمی‌توانید به جای آن محصول «{comp_product['name']}» ({comp_product['price']:,} تومان) را سفارش دهید."
+        return alt_msg
+
+    color_options = product["color_list"]
+    size_options = product["size_list"]
+
+    matched_color = match_option_from_list(intent_data.get("color", ""), color_options)
+    matched_size = match_option_from_list(intent_data.get("size", ""), size_options)
+
+    raw_qty = intent_data.get("quantity")
+    valid_qty = 0
+    qty_exceeded_note = ""
+    if raw_qty is not None:
+        parsed_q = parse_positive_quantity(str(raw_qty))
+        if 1 <= parsed_q <= product["stock"]:
+            valid_qty = parsed_q
+        elif parsed_q > product["stock"]:
+            qty_exceeded_note = f"\n(توجه: حداکثر موجودی انبار {product['stock']} عدد است.)"
+
+    if len(color_options) > 0 and matched_color == "":
+        next_step = "ask_color"
+    elif len(size_options) > 0 and matched_size == "":
+        next_step = "ask_size"
+    elif valid_qty <= 0:
+        next_step = "ask_quantity"
+    else:
+        next_step = "ask_name"
+
+    database.start_checkout_session(
+        customer_id=customer_id,
+        product_id=product["id"],
+        quantity=valid_qty,
+        initial_step=next_step,
+        store_id=store_id
+    )
+
+    if matched_color != "":
+        database.update_checkout_step(customer_id, next_step, "selected_color", matched_color, store_id=store_id)
+    if matched_size != "":
+        database.update_checkout_step(customer_id, next_step, "selected_size", matched_size, store_id=store_id)
+
+    summary_parts = [f"محصول: {product['name']}"]
+    if matched_color != "":
+        summary_parts.append(f"رنگ: {matched_color}")
+    if matched_size != "":
+        summary_parts.append(f"سایز: {matched_size}")
+    if valid_qty > 0:
+        summary_parts.append(f"تعداد: {valid_qty} عدد")
+
+    header_intro = ai_intro_text.strip() if ai_intro_text.strip() != "" else "سفارش شما آغاز شد."
+    detected_summary = " | ".join(summary_parts)
+
+    if next_step == "ask_color":
+        colors_joined = "، ".join(color_options)
+        prompt_next = (
+            f"مرحله ۲: لطفا رنگ مورد نظر خود را از بین رنگ‌های موجود ({colors_joined}) انتخاب کنید یا بنویسید:"
+        )
+    elif next_step == "ask_size":
+        sizes_joined = "، ".join(size_options)
+        prompt_next = (
+            f"مرحله ۳: لطفا سایز مورد نظر خود را از بین سایزهای موجود ({sizes_joined}) انتخاب کنید یا بنویسید:"
+        )
+    elif next_step == "ask_quantity":
+        prompt_next = (
+            f"مرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی انبار: {product['stock']} عدد):{qty_exceeded_note}"
+        )
+    else:
+        prompt_next = (
+            "مرحله ۵: مشخصات کالا کامل ثبت شد. لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+        )
+
+    return (
+        f"{header_intro}\n"
+        f"[{detected_summary}]\n\n"
+        f"{prompt_next}"
+        f"{cross_sell_text}"
+    )
 
 
 def finalize_order_and_payment(
@@ -257,10 +526,50 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
     current_step = session_data["step"]
 
     if current_step == "ask_color":
-        return "لطفا رنگ مورد نظر خود را از بین دکمه‌های شیشه‌ای بالا انتخاب کنید (یا عبارت «لغو» را بفرستید)."
+        product = database.get_product_by_id(session_data["product_id"], store_id=store_id)
+        if product is None:
+            database.clear_checkout_session(customer_id, store_id=store_id)
+            return "محصول انتخابی یافت نشد. لطفا دوباره از لیست محصولات انتخاب کنید."
+
+        matched_color = match_option_from_list(clean_input, product["color_list"])
+        if matched_color == "":
+            colors_joined = "، ".join(product["color_list"])
+            return f"لطفا یکی از رنگ‌های موجود ({colors_joined}) را از دکمه‌های شیشه‌ای انتخاب کنید یا بنویسید:"
+
+        if len(product["size_list"]) > 0 and session_data["selected_size"] == "":
+            next_step = "ask_size"
+            sizes_joined = "، ".join(product["size_list"])
+            reply_msg = f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۳: لطفا سایز مورد نظر ({sizes_joined}) را انتخاب کنید یا بنویسید:"
+        elif session_data["quantity"] <= 0:
+            next_step = "ask_quantity"
+            reply_msg = f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی: {product['stock']} عدد):"
+        else:
+            next_step = "ask_name"
+            reply_msg = f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+
+        database.update_checkout_step(customer_id, next_step, "selected_color", matched_color, store_id=store_id)
+        return reply_msg
 
     if current_step == "ask_size":
-        return "لطفا سایز مورد نظر خود را از بین دکمه‌های شیشه‌ای بالا انتخاب کنید (یا عبارت «لغو» را بفرستید)."
+        product = database.get_product_by_id(session_data["product_id"], store_id=store_id)
+        if product is None:
+            database.clear_checkout_session(customer_id, store_id=store_id)
+            return "محصول انتخابی یافت نشد. لطفا دوباره از لیست محصولات انتخاب کنید."
+
+        matched_size = match_option_from_list(clean_input, product["size_list"])
+        if matched_size == "":
+            sizes_joined = "، ".join(product["size_list"])
+            return f"لطفا یکی از سایزهای موجود ({sizes_joined}) را از دکمه‌های شیشه‌ای انتخاب کنید یا بنویسید:"
+
+        if session_data["quantity"] <= 0:
+            next_step = "ask_quantity"
+            reply_msg = f"سایز «{matched_size}» ثبت شد.\n\nمرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی: {product['stock']} عدد):"
+        else:
+            next_step = "ask_name"
+            reply_msg = f"سایز «{matched_size}» ثبت شد.\n\nمرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+
+        database.update_checkout_step(customer_id, next_step, "selected_size", matched_size, store_id=store_id)
+        return reply_msg
 
     if current_step == "ask_quantity":
         qty_val = parse_positive_quantity(clean_input)
@@ -405,7 +714,18 @@ def process_customer_message(customer_id, user_message, store_id=1):
 
     api_key = config.get_live_openai_key()
     if api_key == "" or "your_" in api_key or api_key.lower() == "mock":
-        guide_msg = "برای شروع خرید، یکی از محصولات زیر را از دکمه‌های شیشه‌ای انتخاب کنید:"
+        fallback_intent = extract_fallback_purchase_intent(user_message, store_id=store_id)
+        if fallback_intent is not None:
+            checkout_reply = initiate_smart_checkout(
+                customer_id=customer_id,
+                intent_data=fallback_intent,
+                store_id=store_id
+            )
+            if checkout_reply != "":
+                database.save_chat_message(customer_id, "assistant", checkout_reply, store_id=store_id)
+                return checkout_reply
+
+        guide_msg = "برای شروع خرید، نام محصول مورد نظرتان را بنویسید یا از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
         database.save_chat_message(customer_id, "assistant", guide_msg, store_id=store_id)
         return guide_msg
 
@@ -426,13 +746,38 @@ def process_customer_message(customer_id, user_message, store_id=1):
         completion = client.chat.completions.create(
             model=config.get_live_openai_model(),
             messages=messages_for_llm,
-            temperature=0.4
+            temperature=0.3
         )
         raw_reply = completion.choices[0].message.content
         parsed = parse_llm_response(raw_reply)
         final_reply = parsed["reply_text"]
+        intent = parsed["order_intent"]
+
+        if not intent.get("ready_to_buy"):
+            local_intent = extract_fallback_purchase_intent(user_message, store_id=store_id)
+            if local_intent is not None:
+                intent = local_intent
+
+        if intent.get("ready_to_buy") and intent.get("product_id") is not None:
+            smart_checkout_msg = initiate_smart_checkout(
+                customer_id=customer_id,
+                intent_data=intent,
+                store_id=store_id,
+                ai_intro_text=final_reply
+            )
+            if smart_checkout_msg != "":
+                final_reply = smart_checkout_msg
+
     except Exception:
-        final_reply = "برای مشاهده لیست محصولات و شروع خرید، از دکمه‌های شیشه‌ای زیر استفاده کنید:"
+        fallback_intent = extract_fallback_purchase_intent(user_message, store_id=store_id)
+        if fallback_intent is not None:
+            final_reply = initiate_smart_checkout(
+                customer_id=customer_id,
+                intent_data=fallback_intent,
+                store_id=store_id
+            )
+        else:
+            final_reply = "برای مشاهده لیست محصولات و شروع خرید، از دکمه‌های شیشه‌ای زیر استفاده کنید:"
 
     database.save_chat_message(customer_id, "assistant", final_reply, store_id=store_id)
     return final_reply
