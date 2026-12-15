@@ -15,26 +15,29 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
             position: sticky;
             top: 0;
             z-index: 40;
             box-shadow: 0 4px 12px rgba(0,0,0,0.08);
         }
         .navbar h1 { margin: 0; font-size: 18px; }
-        .nav-actions { display: flex; gap: 10px; align-items: center; }
+        .nav-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
         .nav-btn {
             background: rgba(255,255,255,0.12);
             color: #ffffff;
             border: 1px solid rgba(255,255,255,0.2);
-            padding: 8px 14px;
+            padding: 8px 13px;
             border-radius: 9px;
             cursor: pointer;
-            font-size: 13px;
+            font-size: 12.5px;
             text-decoration: none;
             display: inline-flex;
             align-items: center;
             gap: 6px;
         }
+        .nav-btn:hover { background: rgba(255,255,255,0.2); }
         .cart-btn {
             background: #10b981;
             border-color: #10b981;
@@ -295,6 +298,85 @@
             cursor: pointer;
             margin-top: 6px;
         }
+
+        /* Order Tracking Modal */
+        .modal-overlay {
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.55);
+            z-index: 80;
+            display: none;
+            justify-content: center;
+            align-items: center;
+            padding: 16px;
+        }
+        .modal-overlay.open { display: flex; }
+        .track-modal {
+            background: #ffffff;
+            border-radius: 14px;
+            width: 100%;
+            max-width: 480px;
+            max-height: 90vh;
+            overflow-y: auto;
+            box-shadow: 0 20px 35px rgba(0,0,0,0.18);
+            padding: 22px;
+        }
+        .track-modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid #e2e8f0;
+            padding-bottom: 12px;
+            margin-bottom: 14px;
+        }
+        .track-modal-header h3 { margin: 0; font-size: 16px; color: #0f172a; }
+        .track-form-group { margin-bottom: 11px; }
+        .track-form-group label { display: block; font-size: 12px; font-weight: bold; color: #475569; margin-bottom: 5px; }
+        .track-form-group input {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            font-size: 13px;
+        }
+        .track-submit-btn {
+            width: 100%;
+            background: #2563eb;
+            color: #ffffff;
+            border: none;
+            padding: 11px;
+            border-radius: 9px;
+            font-size: 13.5px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .track-result-box {
+            margin-top: 16px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 11px;
+            padding: 14px;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+        .status-pill {
+            display: inline-block;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-size: 11.5px;
+            font-weight: bold;
+        }
+        .pill-pending { background: #fef3c7; color: #92400e; }
+        .pill-preparing { background: #e0e7ff; color: #3730a3; }
+        .pill-shipped { background: #dbeafe; color: #1e40af; }
+        .pill-delivered { background: #dcfce7; color: #166534; }
+        .postal-card {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-radius: 9px;
+            padding: 10px 12px;
+            margin-top: 10px;
+        }
     </style>
 </head>
 <body>
@@ -302,6 +384,7 @@
 <div class="navbar">
     <h1 id="storeTitle">فروشگاه آنلاین Chat2Cart</h1>
     <div class="nav-actions">
+        <button class="nav-btn" onclick="openTrackModal()">پیگیری سفارش</button>
         <button class="nav-btn cart-btn" onclick="openCartDrawer()">
             سبد خرید
             <span class="cart-badge" id="navCartCount">0</span>
@@ -354,6 +437,27 @@
         </div>
         <button class="checkout-now-btn" id="checkoutCartBtn" onclick="startUnifiedCheckoutFromDrawer()">تکمیل خرید و پرداخت یکجا</button>
         <button class="clear-cart-btn" onclick="clearWholeCart()">خالی کردن کل سبد خرید</button>
+    </div>
+</div>
+
+<!-- Order Tracking Modal -->
+<div class="modal-overlay" id="trackModalOverlay" onclick="if(event.target===this) closeTrackModal()">
+    <div class="track-modal">
+        <div class="track-modal-header">
+            <h3>پیگیری وضعیت سفارش و مرسوله پستی</h3>
+            <button onclick="closeTrackModal()" style="background:transparent;border:none;font-size:18px;cursor:pointer;color:#475569;">✕</button>
+        </div>
+        <div class="track-form-group">
+            <label>شماره سفارش (بدون علامت #)</label>
+            <input type="text" id="trackOrderIdInput" placeholder="مثلاً: 14">
+        </div>
+        <div class="track-form-group">
+            <label>شماره موبایل ثبت‌شده هنگام خرید</label>
+            <input type="tel" id="trackPhoneInput" placeholder="مثلاً: 09123456789" onkeydown="if(event.key==='Enter') submitOrderTracking()">
+        </div>
+        <button class="track-submit-btn" onclick="submitOrderTracking()">استعلام وضعیت سفارش</button>
+        <div id="trackErrorMsg" style="color:#dc2626;font-size:12.5px;margin-top:10px;text-align:center;"></div>
+        <div id="trackResultContainer"></div>
     </div>
 </div>
 
@@ -598,6 +702,93 @@
         const data = await res.json();
         appendMessage("bot", data.reply || "پاسخی دریافت نشد.");
         await refreshCartState();
+    }
+
+    /* Order Tracking Functions */
+    function openTrackModal() {
+        document.getElementById("trackErrorMsg").innerText = "";
+        document.getElementById("trackModalOverlay").classList.add("open");
+    }
+
+    function closeTrackModal() {
+        document.getElementById("trackModalOverlay").classList.remove("open");
+    }
+
+    function copyTrackingCode(codeText) {
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(codeText);
+            alert("کد رهگیری پستی کپی شد: " + codeText);
+        }
+    }
+
+    async function submitOrderTracking() {
+        const orderId = document.getElementById("trackOrderIdInput").value.trim();
+        const phone = document.getElementById("trackPhoneInput").value.trim();
+        const errEl = document.getElementById("trackErrorMsg");
+        const resBox = document.getElementById("trackResultContainer");
+
+        errEl.innerText = "";
+        resBox.innerHTML = "";
+
+        if (!orderId || !phone) {
+            errEl.innerText = "لطفاً هم شماره سفارش و هم شماره موبایل را وارد کنید.";
+            return;
+        }
+
+        const res = await fetch("/api/store/" + encodeURIComponent(storeSlug) + "/track-order", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ order_id: orderId, phone_number: phone })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            errEl.innerText = data.detail || "سفارشی یافت نشد.";
+            return;
+        }
+
+        const o = data.order;
+        const statusMap = {
+            "pending_payment": { label: "در انتظار پرداخت", cls: "pill-pending" },
+            "preparing": { label: "پرداخت موفق — در حال آماده‌سازی", cls: "pill-preparing" },
+            "shipped": { label: "ارسال‌شده با پست", cls: "pill-shipped" },
+            "delivered": { label: "تحویل داده شده", cls: "pill-delivered" }
+        };
+        const stInfo = statusMap[o.fulfillment_status] || { label: o.fulfillment_status, cls: "pill-pending" };
+
+        const itemsHtml = (o.items || []).map(function (it, idx) {
+            const meta = [];
+            if (it.selected_color) meta.push("رنگ: " + it.selected_color);
+            if (it.selected_size) meta.push("سایز: " + it.selected_size);
+            const metaStr = meta.length ? " (" + meta.join(" | ") + ")" : "";
+            return "<div>" + (idx + 1) + ". <strong>" + it.product_name + "</strong>" + metaStr + " — " + it.quantity + " عدد</div>";
+        }).join("");
+
+        let postalHtml = "";
+        if (o.tracking_code) {
+            postalHtml =
+                "<div class='postal-card'>" +
+                    "<div style='font-size:12px;color:#1e40af;font-weight:bold;'>کد رهگیری مرسوله پستی:</div>" +
+                    "<div style='display:flex;justify-content:space-between;align-items:center;margin-top:4px;gap:8px;'>" +
+                        "<strong style='font-size:14px;letter-spacing:0.5px;'>" + o.tracking_code + "</strong>" +
+                        "<button onclick='copyTrackingCode(\"" + o.tracking_code + "\")' style='background:#2563eb;color:#fff;border:none;padding:4px 9px;border-radius:6px;font-size:11.5px;cursor:pointer;'>کپی کد</button>" +
+                    "</div>" +
+                    "<a href='https://tracking.post.ir' target='_blank' style='display:inline-block;margin-top:7px;font-size:12px;color:#1d4ed8;font-weight:bold;'>مشاهده وضعیت لحظه‌ای در سامانه پست (tracking.post.ir) ↗</a>" +
+                "</div>";
+        } else if (o.status === "paid") {
+            postalHtml = "<div style='margin-top:8px;font-size:12px;color:#475569;'>مرسوله شما در حال بسته‌بندی است و کد رهگیری پست به زودی در همین بخش ثبت می‌شود.</div>";
+        }
+
+        resBox.innerHTML =
+            "<div class='track-result-box'>" +
+                "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;'>" +
+                    "<strong>سفارش #" + o.id + "</strong>" +
+                    "<span class='status-pill " + stInfo.cls + "'>" + stInfo.label + "</span>" +
+                "</div>" +
+                "<div>گیرنده: <strong>" + (o.recipient_name || "-") + "</strong> (" + (o.province || "-") + " - " + (o.city || "-") + ")</div>" +
+                "<div>مبلغ کل: <strong>" + Number(o.total_amount).toLocaleString() + " تومان</strong>" + (o.ref_id ? " | پیگیری بانکی: " + o.ref_id : "") + "</div>" +
+                "<div style='margin-top:8px;border-top:1px dashed #cbd5e1;padding-top:6px;'><strong>اقلام سفارش:</strong>" + itemsHtml + "</div>" +
+                postalHtml +
+            "</div>";
     }
 
     loadStoreData();
