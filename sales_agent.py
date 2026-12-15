@@ -144,8 +144,79 @@ def format_cross_sell_block(comp_product):
 
     extra_info = f" ({' | '.join(details)})" if details else ""
     return (
-        "\n\nپیشنهاد محصول مکمل برای تکمیل خرید شما:\n"
+        "\n\nپیشنهاد محصول مکمل برای افزودن به سبد خرید:\n"
         f"• {comp_product['name']} — قیمت: {comp_product['price']:,} تومان{extra_info}"
+    )
+
+
+def format_cart_summary_block(cart_items):
+    if not cart_items:
+        return ""
+
+    lines = ["وضعیت سبد خرید شما:"]
+    subtotal = 0
+    total_units = 0
+
+    for idx, it in enumerate(cart_items, start=1):
+        meta = []
+        if it["selected_color"]:
+            meta.append(f"رنگ: {it['selected_color']}")
+        if it["selected_size"]:
+            meta.append(f"سایز: {it['selected_size']}")
+        meta_str = f" ({' | '.join(meta)})" if meta else ""
+        lines.append(
+            f"{idx}. {it['product_name']}{meta_str} — {it['quantity']} عدد ({it['line_total']:,} تومان)"
+        )
+        subtotal = subtotal + it["line_total"]
+        total_units = total_units + it["quantity"]
+
+    lines.append(f"جمع کل ({total_units} عدد کالا): {subtotal:,} تومان")
+    return "\n".join(lines)
+
+
+def add_item_and_prompt_next_action(
+    customer_id,
+    product,
+    qty,
+    selected_color,
+    selected_size,
+    store_id=1,
+    intro_text="",
+    cross_sell_block=""
+):
+    ok, res_msg = database.add_item_to_cart(
+        store_id=store_id,
+        customer_id=customer_id,
+        product_id=product["id"],
+        quantity=qty,
+        selected_color=selected_color,
+        selected_size=selected_size
+    )
+    if not ok:
+        database.clear_checkout_session(customer_id, store_id=store_id)
+        return res_msg
+
+    cart_items = database.get_customer_cart(store_id, customer_id)
+    total_units = sum(i["quantity"] for i in cart_items)
+
+    database.start_checkout_session(
+        customer_id=customer_id,
+        product_id=product["id"],
+        quantity=total_units,
+        initial_step="ask_cart_action",
+        store_id=store_id
+    )
+
+    header = intro_text.strip() if intro_text.strip() != "" else f"«{product['name']}» به سبد خرید شما اضافه شد."
+    cart_block = format_cart_summary_block(cart_items)
+
+    return (
+        f"{header}\n\n"
+        f"{cart_block}\n\n"
+        "برای ادامه، از دکمه‌های زیر انتخاب کنید یا بنویسید:\n"
+        "• «تکمیل خرید» برای ثبت آدرس و پرداخت یکجا\n"
+        "• «افزودن محصول دیگر» (یا نام کالای بعدی) برای اضافه کردن به سبد"
+        f"{cross_sell_block}"
     )
 
 
@@ -194,9 +265,9 @@ def build_system_prompt(store_id=1):
         "قوانین بسیار مهم:\n"
         "1. کوتاه، صمیمی و محترمانه به زبان فارسی بنویس.\n"
         "2. وقتی مشتری درباره یک محصول سوال می‌پرسد، علاوه بر پاسخ دقیق، یک محصول مکمل موجود در انبار را هم با ذکر قیمت به او پیشنهاد بده.\n"
-        "3. اگر مشتری در پیام خود قصد خرید مستقیم داشت (مثلا نوشت «۲ تا هودی طوسی سایز XL می‌خوام» یا «یه تی‌شرت مشکی ثبت کن»)، "
-        "در متن پاسخ تایید کن که سفارش را شروع می‌کنی و در JSON انتهایی مقدار ready_to_buy را true بگذار و فیلدهای product_id، quantity، color و size را در صورت ذکر شدن استخراج کن.\n"
-        "4. اگر مشتری فقط سوال می‌پرسد و هنوز قصد ثبت سفارش ندارد، ready_to_buy را false بگذار.\n"
+        "3. فروشگاه دارای سبد خرید چندمحصولی است. اگر مشتری در پیام خود قصد خرید یا افزودن محصول به سبد داشت (مثلا نوشت «۲ تا هودی طوسی سایز XL می‌خوام» یا «یه تی‌شرت مشکی هم اضافه کن»)، "
+        "در متن پاسخ تایید کن که کالا را به سبد خرید اضافه می‌کنی و در JSON انتهایی مقدار ready_to_buy را true بگذار و فیلدهای product_id، quantity، color و size را در صورت ذکر شدن استخراج کن.\n"
+        "4. اگر مشتری فقط سوال می‌پرسد و هنوز قصد افزودن به سبد ندارد، ready_to_buy را false بگذار.\n"
         "5. در انتهای پیام خود همیشه دقیقا این ساختار را بدون بلوک کد اضافه بنویس:\n"
         '###ORDER_JSON### {"ready_to_buy": false, "product_id": null, "quantity": null, "color": "", "size": "", "cross_sell_product_id": null}'
     )
@@ -235,7 +306,7 @@ def extract_fallback_purchase_intent(user_message, store_id=1):
     norm_msg = normalize_persian_text(user_message)
     buy_keywords = [
         "میخوام", "می خوام", "بخرم", "خرید", "سفارش", "ثبت کن",
-        "بده", "لازم دارم", "انتخاب", "میخواهم", "می خواهم"
+        "بده", "لازم دارم", "انتخاب", "میخواهم", "می خواهم", "اضافه کن", "بذار تو سبد"
     ]
     has_buy_verb = any(kw in norm_msg for kw in buy_keywords)
     if not has_buy_verb:
@@ -352,7 +423,16 @@ def initiate_smart_checkout(customer_id, intent_data, store_id=1, ai_intro_text=
     elif valid_qty <= 0:
         next_step = "ask_quantity"
     else:
-        next_step = "ask_name"
+        return add_item_and_prompt_next_action(
+            customer_id=customer_id,
+            product=product,
+            qty=valid_qty,
+            selected_color=matched_color,
+            selected_size=matched_size,
+            store_id=store_id,
+            intro_text=ai_intro_text,
+            cross_sell_block=cross_sell_text
+        )
 
     database.start_checkout_session(
         customer_id=customer_id,
@@ -372,10 +452,8 @@ def initiate_smart_checkout(customer_id, intent_data, store_id=1, ai_intro_text=
         summary_parts.append(f"رنگ: {matched_color}")
     if matched_size != "":
         summary_parts.append(f"سایز: {matched_size}")
-    if valid_qty > 0:
-        summary_parts.append(f"تعداد: {valid_qty} عدد")
 
-    header_intro = ai_intro_text.strip() if ai_intro_text.strip() != "" else "سفارش شما آغاز شد."
+    header_intro = ai_intro_text.strip() if ai_intro_text.strip() != "" else "انتخاب محصول آغاز شد."
     detected_summary = " | ".join(summary_parts)
 
     if next_step == "ask_color":
@@ -386,15 +464,11 @@ def initiate_smart_checkout(customer_id, intent_data, store_id=1, ai_intro_text=
     elif next_step == "ask_size":
         sizes_joined = "، ".join(size_options)
         prompt_next = (
-            f"مرحله ۳: لطفا سایز مورد نظر خود را از بین سایزهای موجود ({sizes_joined}) انتخاب کنید یا بنویسید:"
-        )
-    elif next_step == "ask_quantity":
-        prompt_next = (
-            f"مرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی انبار: {product['stock']} عدد):{qty_exceeded_note}"
+            f"مرحله ۳: لطفا سایز مورد نظر را از بین سایزهای موجود ({sizes_joined}) انتخاب کنید یا بنویسید:"
         )
     else:
         prompt_next = (
-            "مرحله ۵: مشخصات کالا کامل ثبت شد. لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+            f"مرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی انبار: {product['stock']} عدد):{qty_exceeded_note}"
         )
 
     return (
@@ -405,12 +479,8 @@ def initiate_smart_checkout(customer_id, intent_data, store_id=1, ai_intro_text=
     )
 
 
-def finalize_order_and_payment(
+def finalize_cart_order_and_payment(
     customer_id,
-    product_id,
-    qty,
-    selected_color,
-    selected_size,
     recipient_name,
     phone_number,
     province,
@@ -428,14 +498,17 @@ def finalize_order_and_payment(
     if store is None:
         return "اطلاعات این فروشگاه در سیستم یافت نشد."
 
-    product = database.get_product_by_id(product_id, store_id=store_id)
-    if product is None:
-        return "متاسفانه محصول انتخابی دیگر در این فروشگاه موجود نیست."
+    cart_items = database.get_customer_cart(store_id, customer_id)
+    if len(cart_items) == 0:
+        return "سبد خرید شما خالی است. لطفا ابتدا محصولات مورد نظر خود را به سبد اضافه کنید."
 
-    if product["stock"] < qty:
-        return f"متاسفانه موجودی فعلی {product['name']} به {product['stock']} عدد کاهش یافته و امکان ثبت {qty} عدد وجود ندارد."
+    for it in cart_items:
+        prod = database.get_product_by_id(it["product_id"], store_id=store_id)
+        if prod is None or prod["stock"] < it["quantity"]:
+            avail = prod["stock"] if prod is not None else 0
+            return f"متاسفانه موجودی فعلی «{it['product_name']}» به {avail} عدد تغییر کرده است. لطفا سبد خرید (/cart) را اصلاح کنید."
 
-    subtotal_price = product["price"] * qty
+    subtotal_price = sum(it["line_total"] for it in cart_items)
     applied_code = ""
     applied_discount = 0
     net_items_price = subtotal_price
@@ -450,13 +523,10 @@ def finalize_order_and_payment(
     shipping_cost = database.calculate_shipping_cost(store, net_items_price)
     final_price = net_items_price + shipping_cost
 
-    order_id = database.create_order(
+    order_id = database.create_order_from_cart(
         customer_id=customer_id,
-        product_id=product_id,
-        quantity=qty,
+        cart_items=cart_items,
         total_amount=final_price,
-        selected_color=selected_color,
-        selected_size=selected_size,
         recipient_name=recipient_name,
         phone_number=phone_number,
         province=province,
@@ -470,7 +540,7 @@ def finalize_order_and_payment(
     )
 
     callback = f"{config.BASE_URL}/payment/callback"
-    desc = f"{store['store_name']} - سفارش #{order_id} - {product['name']} ({qty} عدد)"
+    desc = f"{store['store_name']} - سفارش #{order_id} ({len(cart_items)} ردیف کالا)"
 
     payment_res = zarinpal.create_payment_link(
         amount_toman=final_price,
@@ -484,35 +554,43 @@ def finalize_order_and_payment(
         auth_code = payment_res.get("authority", "")
         pay_link = payment_res.get("payment_url", "")
         database.set_order_authority(order_id, auth_code)
+        database.clear_customer_cart(store_id, customer_id)
 
         import telegram_bot
         created_order = database.get_order_by_id(order_id)
         telegram_bot.send_seller_order_alert(store, created_order, event_type="created")
 
-        color_label = selected_color if selected_color != "" else "-"
-        size_label = selected_size if selected_size != "" else "-"
+        items_lines = []
+        for idx, it in enumerate(cart_items, start=1):
+            meta = []
+            if it["selected_color"]:
+                meta.append(f"رنگ: {it['selected_color']}")
+            if it["selected_size"]:
+                meta.append(f"سایز: {it['selected_size']}")
+            meta_str = f" ({' | '.join(meta)})" if meta else ""
+            items_lines.append(f"{idx}. {it['product_name']}{meta_str} — {it['quantity']} عدد ({it['line_total']:,} تومان)")
+
+        items_block = "\n".join(items_lines)
         shipping_label = f"{shipping_cost:,} تومان" if shipping_cost > 0 else "رایگان"
 
-        price_lines = f"مبلغ محصولات: {subtotal_price:,} تومان\n"
+        price_lines = f"جمع مبلغ کالاها: {subtotal_price:,} تومان\n"
         if applied_discount > 0:
             price_lines = price_lines + f"کد تخفیف ({applied_code}): {applied_discount:,}- تومان\n"
         price_lines = price_lines + (
             f"هزینه ارسال پستی: {shipping_label}\n"
-            f"مبلغ قابل پرداخت: {final_price:,} تومان\n\n"
+            f"مبلغ قابل پرداخت یکجا: {final_price:,} تومان\n\n"
         )
 
         invoice_msg = (
             f"سفارش شما در «{store['store_name']}» ثبت شد (شماره سفارش: #{order_id})\n\n"
-            f"محصول: {product['name']}\n"
-            f"رنگ: {color_label} | سایز: {size_label} | تعداد: {qty} عدد\n"
+            f"اقلام سفارش:\n{items_block}\n\n"
             f"گیرنده: {recipient_name}\n"
             f"تلفن همراه: {phone_number}\n"
-            f"استان: {province}\n"
-            f"شهر: {city}\n"
+            f"استان: {province} | شهر: {city}\n"
             f"آدرس: {shipping_address}\n"
-            f"کد پستی: {postal_code}\n"
+            f"کد پستی: {postal_code}\n\n"
             f"{price_lines}"
-            f"لینک پرداخت آنلاین:\n{pay_link}"
+            f"لینک پرداخت آنلاین یکجا:\n{pay_link}"
         )
         return invoice_msg
 
@@ -522,12 +600,48 @@ def finalize_order_and_payment(
 
 def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
     clean_input = user_message.strip()
+    norm_input = normalize_persian_text(clean_input)
 
     if clean_input == "لغو" or clean_input == "انصراف" or clean_input == "/cancel":
         database.clear_checkout_session(customer_id, store_id=store_id)
-        return "فرآیند خرید لغو شد. برای مشاهده مجدد محصولات دستور /buy را ارسال کنید."
+        return "مرحله فعلی لغو شد. اقلام قبلی در سبد خرید (/cart) محفوظ هستند."
 
     current_step = session_data["step"]
+
+    if current_step == "ask_cart_action":
+        checkout_phrases = [
+            "تکمیل خرید", "نهایی کردن", "تسویه", "پرداخت", "ثبت آدرس",
+            "ادامه خرید", "ثبت نهایی", "بله", "کافیه", "همینا"
+        ]
+        add_more_phrases = [
+            "افزودن محصول دیگر", "محصول دیگر", "اضافه کردن", "کالای دیگر", "خرید بیشتر", "بازگشت به فروشگاه"
+        ]
+
+        if any(p in norm_input for p in checkout_phrases):
+            cart_items = database.get_customer_cart(store_id, customer_id)
+            if len(cart_items) == 0:
+                database.clear_checkout_session(customer_id, store_id=store_id)
+                return "سبد خرید شما خالی است. لطفا ابتدا کالا انتخاب کنید."
+
+            total_units = sum(i["quantity"] for i in cart_items)
+            database.start_checkout_session(
+                customer_id=customer_id,
+                product_id=cart_items[0]["product_id"],
+                quantity=total_units,
+                initial_step="ask_name",
+                store_id=store_id
+            )
+            return (
+                f"تکمیل خرید ({total_units} عدد کالا در سبد) آغاز شد.\n\n"
+                "مرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+            )
+
+        if any(p in norm_input for p in add_more_phrases):
+            database.clear_checkout_session(customer_id, store_id=store_id)
+            return "محصول بعدی مورد نظرتان را از دکمه‌های شیشه‌ای زیر انتخاب کنید یا نام آن را بنویسید:"
+
+        database.clear_checkout_session(customer_id, store_id=store_id)
+        return None
 
     if current_step == "ask_color":
         product = database.get_product_by_id(session_data["product_id"], store_id=store_id)
@@ -543,16 +657,22 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
         if len(product["size_list"]) > 0 and session_data["selected_size"] == "":
             next_step = "ask_size"
             sizes_joined = "، ".join(product["size_list"])
-            reply_msg = f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۳: لطفا سایز مورد نظر ({sizes_joined}) را انتخاب کنید یا بنویسید:"
-        elif session_data["quantity"] <= 0:
-            next_step = "ask_quantity"
-            reply_msg = f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی: {product['stock']} عدد):"
-        else:
-            next_step = "ask_name"
-            reply_msg = f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+            database.update_checkout_step(customer_id, next_step, "selected_color", matched_color, store_id=store_id)
+            return f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۳: لطفا سایز مورد نظر ({sizes_joined}) را انتخاب کنید یا بنویسید:"
 
-        database.update_checkout_step(customer_id, next_step, "selected_color", matched_color, store_id=store_id)
-        return reply_msg
+        if session_data["quantity"] <= 0:
+            next_step = "ask_quantity"
+            database.update_checkout_step(customer_id, next_step, "selected_color", matched_color, store_id=store_id)
+            return f"رنگ «{matched_color}» ثبت شد.\n\nمرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی: {product['stock']} عدد):"
+
+        return add_item_and_prompt_next_action(
+            customer_id=customer_id,
+            product=product,
+            qty=session_data["quantity"],
+            selected_color=matched_color,
+            selected_size=session_data["selected_size"],
+            store_id=store_id
+        )
 
     if current_step == "ask_size":
         product = database.get_product_by_id(session_data["product_id"], store_id=store_id)
@@ -566,14 +686,17 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
             return f"لطفا یکی از سایزهای موجود ({sizes_joined}) را از دکمه‌های شیشه‌ای انتخاب کنید یا بنویسید:"
 
         if session_data["quantity"] <= 0:
-            next_step = "ask_quantity"
-            reply_msg = f"سایز «{matched_size}» ثبت شد.\n\nمرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی: {product['stock']} عدد):"
-        else:
-            next_step = "ask_name"
-            reply_msg = f"سایز «{matched_size}» ثبت شد.\n\nمرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+            database.update_checkout_step(customer_id, "ask_quantity", "selected_size", matched_size, store_id=store_id)
+            return f"سایز «{matched_size}» ثبت شد.\n\nمرحله ۴: لطفا تعداد مورد نظر را به عدد وارد کنید (موجودی: {product['stock']} عدد):"
 
-        database.update_checkout_step(customer_id, next_step, "selected_size", matched_size, store_id=store_id)
-        return reply_msg
+        return add_item_and_prompt_next_action(
+            customer_id=customer_id,
+            product=product,
+            qty=session_data["quantity"],
+            selected_color=session_data["selected_color"],
+            selected_size=matched_size,
+            store_id=store_id
+        )
 
     if current_step == "ask_quantity":
         qty_val = parse_positive_quantity(clean_input)
@@ -588,10 +711,13 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
         if qty_val > product["stock"]:
             return f"موجودی انبار برای این محصول فقط {product['stock']} عدد است. لطفا تعدادی بین 1 تا {product['stock']} وارد کنید:"
 
-        database.update_checkout_step(customer_id, "ask_name", "quantity", qty_val, store_id=store_id)
-        return (
-            f"تعداد {qty_val} عدد ثبت شد.\n\n"
-            "مرحله ۵: لطفا نام و نام خانوادگی گیرنده را بنویسید:"
+        return add_item_and_prompt_next_action(
+            customer_id=customer_id,
+            product=product,
+            qty=qty_val,
+            selected_color=session_data["selected_color"],
+            selected_size=session_data["selected_size"],
+            store_id=store_id
         )
 
     if current_step == "ask_name":
@@ -661,22 +787,18 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
         chosen_code = ""
 
         if clean_input.lower() not in skip_words:
-            product = database.get_product_by_id(session_data["product_id"], store_id=store_id)
-            if product is None:
+            cart_items = database.get_customer_cart(store_id, customer_id)
+            if len(cart_items) == 0:
                 database.clear_checkout_session(customer_id, store_id=store_id)
-                return "محصول انتخابی یافت نشد. لطفا دوباره از لیست محصولات انتخاب کنید."
+                return "سبد خرید شما خالی است. لطفا دوباره کالا انتخاب کنید."
 
-            subtotal = product["price"] * session_data["quantity"]
+            subtotal = sum(it["line_total"] for it in cart_items)
             check_res = database.validate_discount_code(store_id, clean_input, subtotal)
             if not check_res.get("ok"):
                 return f"{check_res.get('message', 'کد تخفیف نامعتبر است.')}\nلطفا کد تخفیف معتبر دیگری وارد کنید یا عبارت «ندارم» را بفرستید:"
 
             chosen_code = check_res["code"]
 
-        prod_id = session_data["product_id"]
-        qty = session_data["quantity"]
-        sel_color = session_data["selected_color"]
-        sel_size = session_data["selected_size"]
         rec_name = session_data["recipient_name"]
         rec_phone = session_data["phone_number"]
         rec_province = session_data["province"]
@@ -686,12 +808,8 @@ def handle_active_checkout(customer_id, user_message, session_data, store_id=1):
 
         database.clear_checkout_session(customer_id, store_id=store_id)
 
-        final_invoice = finalize_order_and_payment(
+        final_invoice = finalize_cart_order_and_payment(
             customer_id=customer_id,
-            product_id=prod_id,
-            qty=qty,
-            selected_color=sel_color,
-            selected_size=sel_size,
             recipient_name=rec_name,
             phone_number=rec_phone,
             province=rec_province,
@@ -713,8 +831,9 @@ def process_customer_message(customer_id, user_message, store_id=1):
     active_session = database.get_checkout_session(customer_id, store_id=store_id)
     if active_session is not None:
         step_reply = handle_active_checkout(customer_id, user_message, active_session, store_id=store_id)
-        database.save_chat_message(customer_id, "assistant", step_reply, store_id=store_id)
-        return step_reply
+        if step_reply is not None:
+            database.save_chat_message(customer_id, "assistant", step_reply, store_id=store_id)
+            return step_reply
 
     api_key = config.get_live_openai_key()
     if api_key == "" or "your_" in api_key or api_key.lower() == "mock":
@@ -729,7 +848,7 @@ def process_customer_message(customer_id, user_message, store_id=1):
                 database.save_chat_message(customer_id, "assistant", checkout_reply, store_id=store_id)
                 return checkout_reply
 
-        guide_msg = "برای شروع خرید، نام محصول مورد نظرتان را بنویسید یا از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
+        guide_msg = "برای افزودن کالا به سبد خرید، نام محصول مورد نظرتان را بنویسید یا از دکمه‌های شیشه‌ای زیر انتخاب کنید:"
         database.save_chat_message(customer_id, "assistant", guide_msg, store_id=store_id)
         return guide_msg
 
@@ -781,7 +900,7 @@ def process_customer_message(customer_id, user_message, store_id=1):
                 store_id=store_id
             )
         else:
-            final_reply = "برای مشاهده لیست محصولات و شروع خرید، از دکمه‌های شیشه‌ای زیر استفاده کنید:"
+            final_reply = "برای مشاهده لیست محصولات و افزودن به سبد خرید، از دکمه‌های شیشه‌ای زیر استفاده کنید:"
 
     database.save_chat_message(customer_id, "assistant", final_reply, store_id=store_id)
     return final_reply
