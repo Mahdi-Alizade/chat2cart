@@ -458,6 +458,28 @@ def render_dashboard_html():
             color: #475569;
             white-space: nowrap;
         }
+        .prod-thumb {
+            width: 56px;
+            height: 56px;
+            object-fit: cover;
+            border-radius: 8px;
+            border: 1px solid #cbd5e1;
+            display: block;
+            background: #f8fafc;
+        }
+        .no-thumb {
+            width: 56px;
+            height: 56px;
+            border-radius: 8px;
+            border: 1px dashed #cbd5e1;
+            background: #f8fafc;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 10px;
+            color: #94a3b8;
+            text-align: center;
+        }
         .badge {
             display: inline-block;
             padding: 4px 10px;
@@ -739,34 +761,55 @@ def render_dashboard_html():
         <div id="settingsMsg" style="margin-top: 10px; font-size: 13px;"></div>
     </div>
 
-    <!-- افزودن محصول -->
+    <!-- افزودن محصول با قابلیت آپلود تصویر -->
     <div class="panel">
-        <h2>افزودن محصول جدید به این فروشگاه</h2>
+        <h2>افزودن محصول جدید همراه با تصویر</h2>
         <div class="form-grid">
-            <input type="text" id="prodName" placeholder="نام محصول (مثلا: کفش کتانی)">
-            <input type="number" id="prodPrice" placeholder="قیمت به تومان (مثلا: 1250000)">
-            <input type="number" id="prodStock" placeholder="تعداد موجودی (مثلا: 10)">
-            <input type="text" id="prodColors" placeholder="رنگ‌های موجود (با کاما: مشکی, سفید)">
-            <input type="text" id="prodSizes" placeholder="سایزهای موجود (با کاما: M, L, XL)">
-            <input type="text" id="prodDesc" placeholder="توضیحات کوتاه (جنس، مدل...)">
+            <div>
+                <label class="sub-info">نام محصول:</label>
+                <input type="text" id="prodName" placeholder="مثلا: کفش کتانی سفید">
+            </div>
+            <div>
+                <label class="sub-info">قیمت (تومان):</label>
+                <input type="number" id="prodPrice" placeholder="مثلا: 1250000">
+            </div>
+            <div>
+                <label class="sub-info">تعداد موجودی:</label>
+                <input type="number" id="prodStock" placeholder="مثلا: 10">
+            </div>
+            <div>
+                <label class="sub-info">رنگ‌های موجود (با کاما):</label>
+                <input type="text" id="prodColors" placeholder="مشکی, سفید">
+            </div>
+            <div>
+                <label class="sub-info">سایزهای موجود (با کاما):</label>
+                <input type="text" id="prodSizes" placeholder="M, L, XL">
+            </div>
+            <div>
+                <label class="sub-info">تصویر محصول (JPG / PNG / WEBP):</label>
+                <input type="file" id="prodImageFile" accept="image/png, image/jpeg, image/webp, image/gif">
+            </div>
         </div>
-        <button class="btn-primary" onclick="createNewProduct()">ثبت محصول در فروشگاه</button>
+        <div style="margin-bottom: 14px;">
+            <label class="sub-info">توضیحات کوتاه محصول:</label>
+            <input type="text" id="prodDesc" placeholder="جنس، مدل، راهنمای سایز...">
+        </div>
+        <button class="btn-primary" id="createProdBtn" onclick="createNewProduct()">ثبت محصول در فروشگاه</button>
         <div id="productMsg" style="margin-top: 10px; font-size: 13px;"></div>
     </div>
 
     <!-- لیست محصولات -->
     <div class="panel">
-        <h2>مدیریت محصولات، رنگ‌بندی و موجودی انبار</h2>
+        <h2>مدیریت محصولات، تصاویر، رنگ‌بندی و موجودی انبار</h2>
         <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
                         <th>کد</th>
+                        <th>تصویر محصول</th>
                         <th>نام محصول</th>
                         <th>قیمت (تومان)</th>
-                        <th>رنگ‌های موجود</th>
-                        <th>سایزهای موجود</th>
-                        <th>توضیحات</th>
+                        <th>رنگ‌ها و سایزها</th>
                         <th>موجودی انبار</th>
                         <th>عملیات</th>
                     </tr>
@@ -896,6 +939,48 @@ def render_dashboard_html():
         sessionStorage.removeItem("c2c_store_token");
         document.getElementById("dashboardBox").style.display = "none";
         document.getElementById("authBox").style.display = "flex";
+    }
+
+    async function uploadImageFile(fileObj) {
+        const token = getStoreToken();
+        const formData = new FormData();
+        formData.append("file", fileObj);
+
+        const response = await fetch("/admin/upload-image", {
+            method: "POST",
+            headers: { "X-Store-Token": token },
+            body: formData
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+            throw new Error(data.message || "خطا در آپلود تصویر محصول.");
+        }
+        return data.image_url;
+    }
+
+    async function changeExistingProductImage(productId, inputEl) {
+        if (!inputEl.files || inputEl.files.length === 0) {
+            return;
+        }
+        const token = getStoreToken();
+        try {
+            const uploadedUrl = await uploadImageFile(inputEl.files[0]);
+            const res = await fetch("/admin/products/" + productId + "/image", {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Store-Token": token
+                },
+                body: JSON.stringify({ image_url: uploadedUrl })
+            });
+            if (res.ok) {
+                loadDashboardData();
+            } else {
+                alert("خطا در ذخیره تصویر جدید محصول.");
+            }
+        } catch (err) {
+            alert(err.message || "خطا در آپلود تصویر.");
+        }
     }
 
     async function saveStoreSettings() {
@@ -1249,14 +1334,23 @@ def render_dashboard_html():
 
         for (let i = 0; i < products.length; i++) {
             const p = products[i];
+            const thumbHtml = p.image_url
+                ? "<img src='" + p.image_url + "' alt='" + p.name + "' class='prod-thumb'>"
+                : "<div class='no-thumb'>بدون عکس</div>";
+
             const tr = document.createElement("tr");
             tr.innerHTML =
                 "<td>" + p.id + "</td>" +
-                "<td><strong>" + p.name + "</strong></td>" +
+                "<td>" +
+                    thumbHtml +
+                    "<label class='sub-info' style='cursor:pointer; color:#2563eb; font-weight:bold;'>" +
+                        "تغییر عکس" +
+                        "<input type='file' accept='image/*' style='display:none;' onchange='changeExistingProductImage(" + p.id + ", this)'>" +
+                    "</label>" +
+                "</td>" +
+                "<td><strong>" + p.name + "</strong><span class='sub-info'>" + (p.description || "-") + "</span></td>" +
                 "<td>" + Number(p.price).toLocaleString() + "</td>" +
-                "<td>" + (p.colors || "-") + "</td>" +
-                "<td>" + (p.sizes || "-") + "</td>" +
-                "<td>" + (p.description || "-") + "</td>" +
+                "<td>رنگ: " + (p.colors || "-") + "<span class='sub-info'>سایز: " + (p.sizes || "-") + "</span></td>" +
                 "<td>" +
                     "<div class='stock-control'>" +
                         "<input class='stock-input' type='number' id='stockInput_" + p.id + "' value='" + p.stock + "'>" +
@@ -1339,7 +1433,9 @@ def render_dashboard_html():
         const colorsVal = document.getElementById("prodColors").value.trim();
         const sizesVal = document.getElementById("prodSizes").value.trim();
         const descVal = document.getElementById("prodDesc").value.trim();
+        const imageInput = document.getElementById("prodImageFile");
         const msgBox = document.getElementById("productMsg");
+        const submitBtn = document.getElementById("createProdBtn");
 
         if (nameVal === "" || isNaN(priceVal) || priceVal <= 0 || isNaN(stockVal) || stockVal < 0) {
             msgBox.style.color = "#dc2626";
@@ -1347,35 +1443,54 @@ def render_dashboard_html():
             return;
         }
 
-        const response = await fetch("/admin/products", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                "X-Store-Token": token
-            },
-            body: JSON.stringify({
-                name: nameVal,
-                price: priceVal,
-                stock: stockVal,
-                colors: colorsVal,
-                sizes: sizesVal,
-                description: descVal
-            })
-        });
+        submitBtn.disabled = true;
+        msgBox.style.color = "#2563eb";
+        msgBox.textContent = "در حال ثبت محصول...";
 
-        if (response.ok) {
-            msgBox.style.color = "#16a34a";
-            msgBox.textContent = "محصول جدید به کاتالوگ فروشگاه شما اضافه شد.";
-            document.getElementById("prodName").value = "";
-            document.getElementById("prodPrice").value = "";
-            document.getElementById("prodStock").value = "";
-            document.getElementById("prodColors").value = "";
-            document.getElementById("prodSizes").value = "";
-            document.getElementById("prodDesc").value = "";
-            loadDashboardData();
-        } else {
+        try {
+            let uploadedImageUrl = "";
+            if (imageInput.files && imageInput.files.length > 0) {
+                msgBox.textContent = "در حال آپلود تصویر محصول...";
+                uploadedImageUrl = await uploadImageFile(imageInput.files[0]);
+            }
+
+            const response = await fetch("/admin/products", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Store-Token": token
+                },
+                body: JSON.stringify({
+                    name: nameVal,
+                    price: priceVal,
+                    stock: stockVal,
+                    colors: colorsVal,
+                    sizes: sizesVal,
+                    description: descVal,
+                    image_url: uploadedImageUrl
+                })
+            });
+
+            if (response.ok) {
+                msgBox.style.color = "#16a34a";
+                msgBox.textContent = "محصول جدید همراه با تصویر در کاتالوگ فروشگاه ثبت شد.";
+                document.getElementById("prodName").value = "";
+                document.getElementById("prodPrice").value = "";
+                document.getElementById("prodStock").value = "";
+                document.getElementById("prodColors").value = "";
+                document.getElementById("prodSizes").value = "";
+                document.getElementById("prodDesc").value = "";
+                imageInput.value = "";
+                loadDashboardData();
+            } else {
+                msgBox.style.color = "#dc2626";
+                msgBox.textContent = "خطا در ثبت محصول.";
+            }
+        } catch (err) {
             msgBox.style.color = "#dc2626";
-            msgBox.textContent = "خطا در ثبت محصول.";
+            msgBox.textContent = err.message || "خطا در آپلود یا ثبت محصول.";
+        } finally {
+            submitBtn.disabled = false;
         }
     }
 

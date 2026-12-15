@@ -126,14 +126,16 @@ def init_db():
             stock INTEGER NOT NULL,
             description TEXT,
             colors TEXT,
-            sizes TEXT
+            sizes TEXT,
+            image_url TEXT
         )
     """)
 
     product_migrations = [
         "ALTER TABLE products ADD COLUMN store_id INTEGER DEFAULT 1",
         "ALTER TABLE products ADD COLUMN colors TEXT",
-        "ALTER TABLE products ADD COLUMN sizes TEXT"
+        "ALTER TABLE products ADD COLUMN sizes TEXT",
+        "ALTER TABLE products ADD COLUMN image_url TEXT"
     ]
     for sql_cmd in product_migrations:
         try:
@@ -305,6 +307,7 @@ def init_db():
     cursor.execute("UPDATE stores SET free_shipping_threshold = 0 WHERE free_shipping_threshold IS NULL")
 
     cursor.execute("UPDATE products SET store_id = 1 WHERE store_id IS NULL")
+    cursor.execute("UPDATE products SET image_url = '' WHERE image_url IS NULL")
     cursor.execute("UPDATE orders SET store_id = 1 WHERE store_id IS NULL")
     cursor.execute("UPDATE chat_logs SET store_id = 1 WHERE store_id IS NULL")
 
@@ -313,13 +316,13 @@ def init_db():
 
     if total_products == 0:
         sample_items = [
-            ("تی‌شرت نخی مشکی", 480000, 15, "جنس نخ پنبه سوپر", "مشکی, سفید", "M, L, XL"),
-            ("هودی دورس طوسی", 950000, 8, "داخل کرک گرم، مناسب پاییز و زمستان", "طوسی, سرمه‌ای, مشکی", "L, XL, 2XL")
+            ("تی‌شرت نخی مشکی", 480000, 15, "جنس نخ پنبه سوپر", "مشکی, سفید", "M, L, XL", ""),
+            ("هودی دورس طوسی", 950000, 8, "داخل کرک گرم، مناسب پاییز و زمستان", "طوسی, سرمه‌ای, مشکی", "L, XL, 2XL", "")
         ]
         for item in sample_items:
             cursor.execute(
-                "INSERT INTO products (store_id, name, price, stock, description, colors, sizes) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (1, item[0], item[1], item[2], item[3], item[4], item[5])
+                "INSERT INTO products (store_id, name, price, stock, description, colors, sizes, image_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (1, item[0], item[1], item[2], item[3], item[4], item[5], item[6])
             )
 
     conn.commit()
@@ -916,7 +919,12 @@ def get_all_products(store_id=1):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, store_id, name, price, stock, description, colors, sizes FROM products WHERE store_id = ? ORDER BY id DESC",
+        """
+        SELECT id, store_id, name, price, stock, description, colors, sizes, image_url
+        FROM products
+        WHERE store_id = ?
+        ORDER BY id DESC
+        """,
         (store_id,)
     )
     rows = cursor.fetchall()
@@ -936,6 +944,7 @@ def get_all_products(store_id=1):
             "description": r[5] or "",
             "colors": raw_colors,
             "sizes": raw_sizes,
+            "image_url": r[8] or "",
             "color_list": parse_comma_list(raw_colors),
             "size_list": parse_comma_list(raw_sizes)
         }
@@ -949,12 +958,20 @@ def get_product_by_id(product_id, store_id=None):
     cursor = conn.cursor()
     if store_id is not None:
         cursor.execute(
-            "SELECT id, store_id, name, price, stock, description, colors, sizes FROM products WHERE id = ? AND store_id = ?",
+            """
+            SELECT id, store_id, name, price, stock, description, colors, sizes, image_url
+            FROM products
+            WHERE id = ? AND store_id = ?
+            """,
             (product_id, store_id)
         )
     else:
         cursor.execute(
-            "SELECT id, store_id, name, price, stock, description, colors, sizes FROM products WHERE id = ?",
+            """
+            SELECT id, store_id, name, price, stock, description, colors, sizes, image_url
+            FROM products
+            WHERE id = ?
+            """,
             (product_id,)
         )
     row = cursor.fetchone()
@@ -975,17 +992,21 @@ def get_product_by_id(product_id, store_id=None):
         "description": row[5] or "",
         "colors": raw_colors,
         "sizes": raw_sizes,
+        "image_url": row[8] or "",
         "color_list": parse_comma_list(raw_colors),
         "size_list": parse_comma_list(raw_sizes)
     }
 
 
-def add_product(name, price, stock, description, colors="", sizes="", store_id=1):
+def add_product(name, price, stock, description, colors="", sizes="", store_id=1, image_url=""):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO products (store_id, name, price, stock, description, colors, sizes) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (store_id, name, price, stock, description, colors, sizes)
+        """
+        INSERT INTO products (store_id, name, price, stock, description, colors, sizes, image_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (store_id, name, price, stock, description, colors, sizes, str(image_url or "").strip())
     )
     new_id = cursor.lastrowid
     conn.commit()
@@ -1005,6 +1026,26 @@ def update_product_stock(product_id, new_stock, store_id=None):
         cursor.execute(
             "UPDATE products SET stock = ? WHERE id = ?",
             (new_stock, product_id)
+        )
+    updated_rows = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return updated_rows > 0
+
+
+def update_product_image(product_id, image_url, store_id=None):
+    clean_url = str(image_url or "").strip()
+    conn = get_connection()
+    cursor = conn.cursor()
+    if store_id is not None:
+        cursor.execute(
+            "UPDATE products SET image_url = ? WHERE id = ? AND store_id = ?",
+            (clean_url, product_id, store_id)
+        )
+    else:
+        cursor.execute(
+            "UPDATE products SET image_url = ? WHERE id = ?",
+            (clean_url, product_id)
         )
     updated_rows = cursor.rowcount
     conn.commit()
