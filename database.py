@@ -86,7 +86,8 @@ def init_db():
             plan_type TEXT DEFAULT 'free',
             max_orders_limit INTEGER DEFAULT 50,
             shipping_fee INTEGER DEFAULT 0,
-            free_shipping_threshold INTEGER DEFAULT 0
+            free_shipping_threshold INTEGER DEFAULT 0,
+            owner_telegram_chat_id TEXT DEFAULT ''
         )
     """)
 
@@ -95,7 +96,8 @@ def init_db():
         "ALTER TABLE stores ADD COLUMN plan_type TEXT DEFAULT 'free'",
         "ALTER TABLE stores ADD COLUMN max_orders_limit INTEGER DEFAULT 50",
         "ALTER TABLE stores ADD COLUMN shipping_fee INTEGER DEFAULT 0",
-        "ALTER TABLE stores ADD COLUMN free_shipping_threshold INTEGER DEFAULT 0"
+        "ALTER TABLE stores ADD COLUMN free_shipping_threshold INTEGER DEFAULT 0",
+        "ALTER TABLE stores ADD COLUMN owner_telegram_chat_id TEXT DEFAULT ''"
     ]
     for st_sql in store_migrations:
         try:
@@ -220,14 +222,20 @@ def init_db():
             store_id INTEGER DEFAULT 1,
             customer_id TEXT NOT NULL,
             role TEXT NOT NULL,
-            message_text TEXT NOT NULL
+            message_text TEXT NOT NULL,
+            created_at TEXT
         )
     """)
 
-    try:
-        cursor.execute("ALTER TABLE chat_logs ADD COLUMN store_id INTEGER DEFAULT 1")
-    except sqlite3.OperationalError:
-        pass
+    chat_migrations = [
+        "ALTER TABLE chat_logs ADD COLUMN store_id INTEGER DEFAULT 1",
+        "ALTER TABLE chat_logs ADD COLUMN created_at TEXT"
+    ]
+    for ch_sql in chat_migrations:
+        try:
+            cursor.execute(ch_sql)
+        except sqlite3.OperationalError:
+            pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS store_checkout_sessions (
@@ -275,8 +283,9 @@ def init_db():
                 slug, store_name, owner_name, email, password_hash, api_token,
                 telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                 abandoned_cart_minutes, is_active, created_at, welcome_message,
-                plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+                owner_telegram_chat_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 "default",
@@ -295,7 +304,8 @@ def init_db():
                 "enterprise",
                 0,
                 0,
-                0
+                0,
+                ""
             )
         )
 
@@ -305,6 +315,7 @@ def init_db():
     cursor.execute("UPDATE stores SET max_orders_limit = 50 WHERE max_orders_limit IS NULL")
     cursor.execute("UPDATE stores SET shipping_fee = 0 WHERE shipping_fee IS NULL")
     cursor.execute("UPDATE stores SET free_shipping_threshold = 0 WHERE free_shipping_threshold IS NULL")
+    cursor.execute("UPDATE stores SET owner_telegram_chat_id = '' WHERE owner_telegram_chat_id IS NULL")
 
     cursor.execute("UPDATE products SET store_id = 1 WHERE store_id IS NULL")
     cursor.execute("UPDATE products SET image_url = '' WHERE image_url IS NULL")
@@ -350,7 +361,8 @@ def row_to_store_dict(row):
         "plan_type": row[14] or "free",
         "max_orders_limit": row[15] if row[15] is not None else 50,
         "shipping_fee": row[16] if row[16] is not None else 0,
-        "free_shipping_threshold": row[17] if row[17] is not None else 0
+        "free_shipping_threshold": row[17] if row[17] is not None else 0,
+        "owner_telegram_chat_id": row[18] or ""
     }
 
 
@@ -405,8 +417,9 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
             slug, store_name, owner_name, email, password_hash, api_token,
             telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
             abandoned_cart_minutes, is_active, created_at, welcome_message,
-            plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+            owner_telegram_chat_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_slug,
@@ -425,7 +438,8 @@ def register_store(store_name, raw_slug, owner_name, email, password, telegram_b
             "free",
             50,
             0,
-            0
+            0,
+            ""
         )
     )
     new_store_id = cursor.lastrowid
@@ -445,7 +459,8 @@ def authenticate_store(email, password):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+               owner_telegram_chat_id
         FROM stores
         WHERE email = ?
         """,
@@ -474,7 +489,8 @@ def get_store_by_token(api_token):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+               owner_telegram_chat_id
         FROM stores
         WHERE api_token = ? AND is_active = 1
         """,
@@ -493,7 +509,8 @@ def get_store_by_id(store_id):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+               owner_telegram_chat_id
         FROM stores
         WHERE id = ?
         """,
@@ -516,7 +533,8 @@ def get_store_by_slug(slug):
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+               owner_telegram_chat_id
         FROM stores
         WHERE slug = ? AND is_active = 1
         """,
@@ -562,7 +580,8 @@ def get_all_stores_internal():
         SELECT id, slug, store_name, owner_name, email, password_hash, api_token,
                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox,
                abandoned_cart_minutes, is_active, created_at, welcome_message,
-               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold
+               plan_type, max_orders_limit, shipping_fee, free_shipping_threshold,
+               owner_telegram_chat_id
         FROM stores
         ORDER BY id ASC
         """
@@ -585,7 +604,8 @@ def update_store_settings(
     abandoned_cart_minutes,
     welcome_message="",
     shipping_fee=0,
-    free_shipping_threshold=0
+    free_shipping_threshold=0,
+    owner_telegram_chat_id=""
 ):
     clean_name = store_name.strip()
     if clean_name == "":
@@ -595,6 +615,7 @@ def update_store_settings(
     minutes_val = abandoned_cart_minutes if abandoned_cart_minutes > 0 else 30
     safe_shipping = shipping_fee if shipping_fee >= 0 else 0
     safe_threshold = free_shipping_threshold if free_shipping_threshold >= 0 else 0
+    clean_owner_chat = normalize_tracking_digits(owner_telegram_chat_id)
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -608,7 +629,8 @@ def update_store_settings(
             abandoned_cart_minutes = ?,
             welcome_message = ?,
             shipping_fee = ?,
-            free_shipping_threshold = ?
+            free_shipping_threshold = ?,
+            owner_telegram_chat_id = ?
         WHERE id = ?
         """,
         (
@@ -620,6 +642,7 @@ def update_store_settings(
             str(welcome_message or "").strip(),
             safe_shipping,
             safe_threshold,
+            clean_owner_chat,
             store_id
         )
     )
@@ -1075,11 +1098,12 @@ def delete_product(product_id, store_id=None):
 # --- Chat & Checkout Sessions ---
 
 def save_chat_message(customer_id, role, message_text, store_id=1):
+    now_str = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO chat_logs (store_id, customer_id, role, message_text) VALUES (?, ?, ?, ?)",
-        (store_id, customer_id, role, message_text)
+        "INSERT INTO chat_logs (store_id, customer_id, role, message_text, created_at) VALUES (?, ?, ?, ?, ?)",
+        (store_id, customer_id, role, message_text, now_str)
     )
     conn.commit()
     conn.close()
@@ -1103,6 +1127,82 @@ def get_recent_chat_history(customer_id, limit=8, store_id=1):
         })
 
     return history
+
+
+def get_store_chat_threads(store_id, limit=60):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT customer_id, COUNT(*) as msg_count, MAX(id) as last_msg_id
+        FROM chat_logs
+        WHERE store_id = ?
+        GROUP BY customer_id
+        ORDER BY last_msg_id DESC
+        LIMIT ?
+        """,
+        (store_id, limit)
+    )
+    groups = cursor.fetchall()
+
+    threads = []
+    for g in groups:
+        cust_id = g[0]
+        msg_count = g[1]
+        last_id = g[2]
+
+        cursor.execute(
+            "SELECT role, message_text, created_at FROM chat_logs WHERE id = ?",
+            (last_id,)
+        )
+        last_row = cursor.fetchone()
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM orders WHERE store_id = ? AND customer_id = ?",
+            (store_id, cust_id)
+        )
+        ord_count = cursor.fetchone()[0]
+
+        channel = "تلگرام" if str(cust_id).startswith("tg_") else "چت وب‌سایت"
+        threads.append({
+            "customer_id": cust_id,
+            "channel": channel,
+            "message_count": msg_count,
+            "last_role": last_row[0] if last_row else "user",
+            "last_message": last_row[1] if last_row else "",
+            "last_time": (last_row[2] or "") if last_row else "",
+            "orders_count": ord_count
+        })
+
+    conn.close()
+    return threads
+
+
+def get_full_chat_thread(store_id, customer_id, limit=150):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, role, message_text, created_at
+        FROM chat_logs
+        WHERE store_id = ? AND customer_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (store_id, customer_id, limit)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+
+    messages = []
+    for r in reversed(rows):
+        messages.append({
+            "id": r[0],
+            "role": r[1],
+            "message_text": r[2],
+            "created_at": r[3] or ""
+        })
+    return messages
 
 
 def get_checkout_session(customer_id, store_id=1):

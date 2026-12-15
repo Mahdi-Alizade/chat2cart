@@ -485,6 +485,10 @@ def finalize_order_and_payment(
         pay_link = payment_res.get("payment_url", "")
         database.set_order_authority(order_id, auth_code)
 
+        import telegram_bot
+        created_order = database.get_order_by_id(order_id)
+        telegram_bot.send_seller_order_alert(store, created_order, event_type="created")
+
         color_label = selected_color if selected_color != "" else "-"
         size_label = selected_size if selected_size != "" else "-"
         shipping_label = f"{shipping_cost:,} تومان" if shipping_cost > 0 else "رایگان"

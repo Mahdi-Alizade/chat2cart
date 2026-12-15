@@ -36,6 +36,52 @@ def send_telegram_message(chat_id, text, reply_markup=None, bot_token=None):
         return False
 
 
+def send_seller_order_alert(store, order, event_type="paid"):
+    if store is None or order is None:
+        return False
+
+    bot_token = resolve_bot_token(store.get("telegram_bot_token", ""))
+    seller_chat_id = str(store.get("owner_telegram_chat_id", "")).strip()
+    if bot_token == "" or "your_" in bot_token or seller_chat_id == "":
+        return False
+
+    product = database.get_product_by_id(order["product_id"], store_id=store["id"])
+    prod_name = product["name"] if product is not None else "محصول"
+    color_label = order["selected_color"] if order["selected_color"] != "" else "-"
+    size_label = order["selected_size"] if order["selected_size"] != "" else "-"
+    channel_label = "ربات تلگرام" if str(order["customer_id"]).startswith("tg_") else "وب‌سایت فروشگاه"
+
+    if event_type == "paid":
+        header_line = f"سفارش جدید پرداخت شد! (شماره سفارش: #{order['id']})"
+        status_line = f"وضعیت مالی: پرداخت موفق (کد پیگیری بانکی: {order.get('ref_id') or '-'})"
+    else:
+        header_line = f"سفارش جدید ثبت شد - در انتظار پرداخت (شماره سفارش: #{order['id']})"
+        status_line = "وضعیت مالی: در انتظار تکمیل پرداخت در درگاه"
+
+    shipping_line = f"{order['shipping_cost']:,} تومان" if order.get("shipping_cost", 0) > 0 else "رایگان"
+    discount_line = ""
+    if order.get("discount_code") and order.get("discount_amount", 0) > 0:
+        discount_line = f"\nکد تخفیف ({order['discount_code']}): {order['discount_amount']:,}- تومان"
+
+    alert_text = (
+        f"{header_line}\n"
+        f"فروشگاه: {store['store_name']} | کانال: {channel_label}\n"
+        f"{status_line}\n\n"
+        f"محصول: {prod_name}\n"
+        f"رنگ: {color_label} | سایز: {size_label} | تعداد: {order['quantity']} عدد\n"
+        f"هزینه ارسال: {shipping_line}{discount_line}\n"
+        f"مبلغ کل: {order['total_amount']:,} تومان\n\n"
+        f"مشخصات گیرنده:\n"
+        f"نام: {order['recipient_name'] or '-'}\n"
+        f"موبایل: {order['phone_number'] or '-'}\n"
+        f"مقصد: استان {order['province'] or '-'} - شهر {order['city'] or '-'}\n"
+        f"آدرس: {order['shipping_address'] or '-'}\n"
+        f"کد پستی: {order['postal_code'] or '-'}"
+    )
+
+    return send_telegram_message(seller_chat_id, alert_text, bot_token=bot_token)
+
+
 def send_telegram_photo(chat_id, image_url, caption="", reply_markup=None, bot_token=None):
     token = resolve_bot_token(bot_token)
     if token == "" or "your_" in token:
@@ -275,6 +321,14 @@ def handle_text_message(message_obj, store):
         return
 
     customer_id = f"tg_{chat_id}"
+
+    if text == "/myid" or text == "/id":
+        id_msg = (
+            f"شناسه عددی چت تلگرام شما (Chat ID):\n{chat_id}\n\n"
+            "اگر مدیر این فروشگاه هستید، این عدد را در بخش «تنظیمات فروشگاه و تلگرام» در داشبورد وارد کنید تا سفارش‌های جدید به صورت آنی برایتان ارسال شوند."
+        )
+        send_telegram_message(chat_id, id_msg, bot_token=bot_token)
+        return
 
     if text == "/start":
         database.clear_checkout_session(customer_id, store_id=store_id)

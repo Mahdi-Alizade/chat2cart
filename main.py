@@ -1,6 +1,7 @@
 import os
+import uuid
 import secrets
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, UploadFile, File
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -16,8 +17,12 @@ import cart_reminder
 
 app = FastAPI(title="Chat2Cart Multi-Tenant SaaS API")
 
-os.makedirs("frontend", exist_ok=True)
+UPLOAD_DIR = os.path.join("frontend", "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory="frontend"), name="static")
+
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 class ChatMessageRequest(BaseModel):
@@ -54,6 +59,7 @@ class SellerLoginRequest(BaseModel):
 class StoreSettingsRequest(BaseModel):
     store_name: str
     telegram_bot_token: str = ""
+    owner_telegram_chat_id: str = ""
     zarinpal_merchant_id: str = ""
     zarinpal_sandbox: bool = True
     abandoned_cart_minutes: int = 30
@@ -87,6 +93,11 @@ class NewProductRequest(BaseModel):
     colors: str = ""
     sizes: str = ""
     description: str = ""
+    image_url: str = ""
+
+
+class UpdateProductImageRequest(BaseModel):
+    image_url: str = ""
 
 
 class UpdateStockRequest(BaseModel):
@@ -193,6 +204,7 @@ def build_receipt_html(title, message, order_id="", ref_id="", store_slug="defau
 
 @app.on_event("startup")
 def startup_event():
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
     database.init_db()
 
 
@@ -362,6 +374,68 @@ def admin_summary(x_store_token: str = Header(default="")):
     return summary_data
 
 
+@app.get("/admin/chats")
+def admin_list_chats(x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    threads = database.get_store_chat_threads(store["id"], limit=60)
+    return {
+        "ok": True,
+        "threads": threads
+    }
+
+
+@app.get("/admin/chats/{customer_id}")
+def admin_get_chat_messages(customer_id: str, x_store_token: str = Header(default="")):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    messages = database.get_full_chat_thread(store["id"], customer_id, limit=150)
+    return {
+        "ok": True,
+        "customer_id": customer_id,
+        "messages": messages
+    }
+
+
+@app.post("/admin/upload-image")
+async def admin_upload_product_image(
+    file: UploadFile = File(...),
+    x_store_token: str = Header(default="")
+):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    original_name = str(file.filename or "")
+    _, ext = os.path.splitext(original_name.lower())
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "message": "فرمت فایل مجاز نیست. فقط تصاویر JPG، PNG، WEBP یا GIF مجاز هستند."}
+        )
+
+    content_bytes = await file.read()
+    if len(content_bytes) == 0:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "فایل انتخاب‌شده خالی است."})
+
+    if len(content_bytes) > MAX_IMAGE_BYTES:
+        return JSONResponse(status_code=400, content={"ok": False, "message": "حجم تصویر نباید بیشتر از ۵ مگابایت باشد."})
+
+    safe_filename = f"store_{store['id']}_{uuid.uuid4().hex[:16]}{ext}"
+    save_path = os.path.join(UPLOAD_DIR, safe_filename)
+    with open(save_path, "wb") as out_file:
+        out_file.write(content_bytes)
+
+    return {
+        "ok": True,
+        "image_url": f"/static/uploads/{safe_filename}"
+    }
+
+
 @app.put("/admin/settings")
 def admin_update_settings(payload: StoreSettingsRequest, x_store_token: str = Header(default="")):
     store = database.get_store_by_token(x_store_token)
@@ -377,7 +451,8 @@ def admin_update_settings(payload: StoreSettingsRequest, x_store_token: str = He
         abandoned_cart_minutes=payload.abandoned_cart_minutes,
         welcome_message=payload.welcome_message,
         shipping_fee=payload.shipping_fee,
-        free_shipping_threshold=payload.free_shipping_threshold
+        free_shipping_threshold=payload.free_shipping_threshold,
+        owner_telegram_chat_id=payload.owner_telegram_chat_id
     )
     if not updated:
         return JSONResponse(status_code=400, content={"ok": False, "message": "اطلاعات تنظیمات نامعتبر است."})
@@ -523,9 +598,26 @@ def admin_create_product(payload: NewProductRequest, x_store_token: str = Header
         description=payload.description.strip(),
         colors=payload.colors.strip(),
         sizes=payload.sizes.strip(),
-        store_id=store["id"]
+        store_id=store["id"],
+        image_url=payload.image_url.strip()
     )
     return {"ok": True, "product_id": created_id}
+
+
+@app.put("/admin/products/{product_id}/image")
+def admin_update_product_image(
+    product_id: int,
+    payload: UpdateProductImageRequest,
+    x_store_token: str = Header(default="")
+):
+    store = database.get_store_by_token(x_store_token)
+    if store is None:
+        return JSONResponse(status_code=401, content={"ok": False, "message": "دسترسی غیرمجاز"})
+
+    updated = database.update_product_image(product_id, payload.image_url.strip(), store_id=store["id"])
+    if updated:
+        return {"ok": True}
+    return JSONResponse(status_code=404, content={"ok": False, "message": "محصول یافت نشد"})
 
 
 @app.put("/admin/products/{product_id}/stock")
@@ -659,6 +751,10 @@ def web_store_checkout(payload: WebCheckoutRequest):
         auth_code = pay_res.get("authority", "")
         pay_link = pay_res.get("payment_url", "")
         database.set_order_authority(order_id, auth_code)
+
+        created_order = database.get_order_by_id(order_id)
+        telegram_bot.send_seller_order_alert(store, created_order, event_type="created")
+
         return {
             "ok": True,
             "order_id": order_id,
@@ -768,6 +864,10 @@ def zarinpal_callback(Authority: str = "", Status: str = ""):
         ref_id = str(verify_res.get("ref_id", ""))
         already_paid = (order["status"] == "paid")
         database.mark_order_paid_and_reduce_stock(order["id"], ref_id)
+
+        if not already_paid:
+            updated_order = database.get_order_by_id(order["id"])
+            telegram_bot.send_seller_order_alert(store, updated_order, event_type="paid")
 
         cust_id = order["customer_id"]
         if not already_paid and cust_id.startswith("tg_"):

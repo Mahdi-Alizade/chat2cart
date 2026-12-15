@@ -112,6 +112,7 @@ def build_dashboard_summary(store):
             "owner_name": store["owner_name"],
             "email": store["email"],
             "telegram_bot_token": store["telegram_bot_token"],
+            "owner_telegram_chat_id": store.get("owner_telegram_chat_id", ""),
             "zarinpal_merchant_id": store["zarinpal_merchant_id"],
             "zarinpal_sandbox": store["zarinpal_sandbox"],
             "abandoned_cart_minutes": store["abandoned_cart_minutes"],
@@ -232,7 +233,7 @@ def render_dashboard_html():
             padding: 16px 24px;
             border-radius: 12px;
             box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
-            margin-bottom: 24px;
+            margin-bottom: 20px;
         }
         .topbar h1 {
             font-size: 19px;
@@ -266,7 +267,7 @@ def render_dashboard_html():
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
             gap: 14px;
-            margin-bottom: 24px;
+            margin-bottom: 20px;
         }
         .stat-box {
             background: #ffffff;
@@ -288,6 +289,31 @@ def render_dashboard_html():
             font-size: 11px;
             color: #16a34a;
             margin-top: 4px;
+        }
+        .dash-nav-tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            background: #ffffff;
+            padding: 10px;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+            margin-bottom: 20px;
+        }
+        .dash-tab-btn {
+            background: #f8fafc;
+            color: #334155;
+            border: 1px solid #e2e8f0;
+            padding: 9px 16px;
+            border-radius: 9px;
+            font-weight: bold;
+            font-size: 13px;
+            cursor: pointer;
+        }
+        .dash-tab-btn.active {
+            background: #2563eb;
+            color: #ffffff;
+            border-color: #2563eb;
         }
         .panel {
             background: #ffffff;
@@ -316,6 +342,122 @@ def render_dashboard_html():
             border-bottom: 1px solid #e2e8f0;
             padding-bottom: 12px;
             margin-bottom: 18px;
+        }
+        .chat-history-layout {
+            display: grid;
+            grid-template-columns: 340px 1fr;
+            gap: 18px;
+            min-height: 460px;
+        }
+        @media (max-width: 860px) {
+            .chat-history-layout {
+                grid-template-columns: 1fr;
+            }
+        }
+        .threads-sidebar {
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            background: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .threads-search-box {
+            padding: 10px;
+            border-bottom: 1px solid #e2e8f0;
+            background: #ffffff;
+        }
+        .threads-list {
+            overflow-y: auto;
+            max-height: 430px;
+        }
+        .thread-item {
+            padding: 12px;
+            border-bottom: 1px solid #e2e8f0;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .thread-item:hover {
+            background: #eff6ff;
+        }
+        .thread-item.active {
+            background: #dbeafe;
+            border-right: 4px solid #2563eb;
+        }
+        .thread-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 4px;
+        }
+        .thread-cid {
+            font-weight: bold;
+            font-size: 12px;
+            direction: ltr;
+            color: #0f172a;
+        }
+        .thread-preview {
+            font-size: 12px;
+            color: #475569;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .thread-meta {
+            display: flex;
+            justify-content: space-between;
+            font-size: 11px;
+            color: #64748b;
+            margin-top: 4px;
+        }
+        .chat-viewer-pane {
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            display: flex;
+            flex-direction: column;
+            background: #ffffff;
+        }
+        .chat-viewer-header {
+            padding: 12px 16px;
+            border-bottom: 1px solid #e2e8f0;
+            background: #f8fafc;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .chat-viewer-messages {
+            flex: 1;
+            padding: 16px;
+            overflow-y: auto;
+            max-height: 410px;
+            background: #f8fafc;
+        }
+        .hist-bubble {
+            max-width: 78%;
+            padding: 10px 14px;
+            border-radius: 12px;
+            margin-bottom: 10px;
+            font-size: 13px;
+            white-space: pre-line;
+        }
+        .hist-user {
+            background: #2563eb;
+            color: #ffffff;
+            margin-right: auto;
+        }
+        .hist-bot {
+            background: #ffffff;
+            color: #1e293b;
+            border: 1px solid #cbd5e1;
+            margin-left: auto;
+        }
+        .hist-time {
+            display: block;
+            font-size: 10px;
+            opacity: 0.75;
+            margin-top: 4px;
+            direction: ltr;
         }
         .analytics-grid {
             display: grid;
@@ -482,9 +624,9 @@ def render_dashboard_html():
         }
         .badge {
             display: inline-block;
-            padding: 4px 10px;
-            border-radius: 16px;
-            font-size: 12px;
+            padding: 3px 9px;
+            border-radius: 14px;
+            font-size: 11px;
             font-weight: bold;
             white-space: nowrap;
         }
@@ -653,199 +795,265 @@ def render_dashboard_html():
         </div>
     </div>
 
-    <!-- بخش گزارش‌گیری دقیق فروش -->
-    <div class="panel">
-        <div class="panel-header">
-            <h2>گزارش‌گیری دقیق فروش و کانال‌های جذب مشتری</h2>
-            <button class="btn-secondary" onclick="exportOrdersCsv()">دانلود گزارش اکسل سفارش‌ها (CSV)</button>
-        </div>
-        <div class="analytics-grid">
-            <div class="chart-card">
-                <h3 class="chart-title">روند فروش ۷ روز اخیر (تومان)</h3>
-                <div id="dailySalesChart"></div>
+    <div class="dash-nav-tabs">
+        <button type="button" id="navTab_orders" class="dash-tab-btn active" onclick="switchDashTab('orders')">سفارش‌ها و کد رهگیری پست</button>
+        <button type="button" id="navTab_chats" class="dash-tab-btn" onclick="switchDashTab('chats')">تاریخچه چت مشتریان</button>
+        <button type="button" id="navTab_products" class="dash-tab-btn" onclick="switchDashTab('products')">محصولات و انبار</button>
+        <button type="button" id="navTab_analytics" class="dash-tab-btn" onclick="switchDashTab('analytics')">گزارش فروش و کدهای تخفیف</button>
+        <button type="button" id="navTab_settings" class="dash-tab-btn" onclick="switchDashTab('settings')">تنظیمات فروشگاه و اعلان تلگرام</button>
+    </div>
+
+    <!-- تب ۱: سفارش‌ها -->
+    <div id="pane_orders" class="dash-pane">
+        <div class="panel">
+            <h2>سفارش‌ها، وضعیت ارسال و ثبت کد رهگیری پست</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>شماره</th>
+                            <th>محصول، رنگ و سایز</th>
+                            <th>گیرنده و تماس</th>
+                            <th>استان، شهر و آدرس پستی</th>
+                            <th>مبلغ، ارسال و تخفیف</th>
+                            <th>وضعیت مالی</th>
+                            <th>عملیات ارسال و کد رهگیری پست</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ordersTableBody"></tbody>
+                </table>
             </div>
-            <div class="chart-card">
-                <h3 class="chart-title">تفکیک کانال فروش و محصولات پرفروش</h3>
-                <div class="channel-split">
-                    <span>فروش ربات تلگرام: <strong id="statTgRevenue">0 تومان</strong></span>
-                    <span>فروش سایت: <strong id="statWebRevenue">0 تومان</strong></span>
+        </div>
+    </div>
+
+    <!-- تب ۲: تاریخچه چت مشتریان -->
+    <div id="pane_chats" class="dash-pane" style="display: none;">
+        <div class="panel">
+            <div class="panel-header">
+                <h2>تاریخچه گفت‌وگوهای مشتریان با هوش مصنوعی فروشنده</h2>
+                <button class="btn-secondary" onclick="loadChatThreads()">به‌روزرسانی لیست مکالمات</button>
+            </div>
+            <div class="chat-history-layout">
+                <div class="threads-sidebar">
+                    <div class="threads-search-box">
+                        <input type="text" id="chatSearchInput" placeholder="جستجوی مشتری یا متن پیام..." oninput="filterChatThreads()">
+                    </div>
+                    <div id="chatThreadsList" class="threads-list"></div>
                 </div>
-                <div class="table-wrap">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>محصول پرفروش</th>
-                                <th>تعداد فروش</th>
-                                <th>درآمد (تومان)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="topProductsBody"></tbody>
-                    </table>
+                <div class="chat-viewer-pane">
+                    <div class="chat-viewer-header">
+                        <strong id="activeThreadTitle">یک مکالمه را از لیست انتخاب کنید</strong>
+                        <span id="activeThreadBadge" class="sub-info" style="margin:0;"></span>
+                    </div>
+                    <div id="activeThreadMessages" class="chat-viewer-messages">
+                        <p style="color:#64748b; text-align:center; margin-top:40px;">برای مشاهده ریز گفت‌وگوی مشتری و دستیار فروش، روی یکی از مشتریان کلیک کنید.</p>
+                    </div>
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- بخش مدیریت کدهای تخفیف -->
-    <div class="panel">
-        <h2>مدیریت کدهای تخفیف فروشگاه</h2>
-        <div class="form-grid">
-            <input type="text" id="discCode" class="ltr-input" placeholder="کد تخفیف (مثلا: OFF20)">
-            <select id="discType">
-                <option value="percent">تخفیف درصدی (%)</option>
-                <option value="fixed">مبلغ ثابت (تومان)</option>
-            </select>
-            <input type="number" id="discValue" min="1" placeholder="مقدار (مثلا: 20 یا 50000)">
-            <input type="number" id="discMaxUses" min="0" value="0" placeholder="سقف استفاده (0 = نامحدود)">
+    <!-- تب ۳: محصولات و انبار -->
+    <div id="pane_products" class="dash-pane" style="display: none;">
+        <div class="panel">
+            <h2>افزودن محصول جدید همراه با تصویر</h2>
+            <div class="form-grid">
+                <div>
+                    <label class="sub-info">نام محصول:</label>
+                    <input type="text" id="prodName" placeholder="مثلا: کفش کتانی سفید">
+                </div>
+                <div>
+                    <label class="sub-info">قیمت (تومان):</label>
+                    <input type="number" id="prodPrice" placeholder="مثلا: 1250000">
+                </div>
+                <div>
+                    <label class="sub-info">تعداد موجودی:</label>
+                    <input type="number" id="prodStock" placeholder="مثلا: 10">
+                </div>
+                <div>
+                    <label class="sub-info">رنگ‌های موجود (با کاما):</label>
+                    <input type="text" id="prodColors" placeholder="مشکی, سفید">
+                </div>
+                <div>
+                    <label class="sub-info">سایزهای موجود (با کاما):</label>
+                    <input type="text" id="prodSizes" placeholder="M, L, XL">
+                </div>
+                <div>
+                    <label class="sub-info">تصویر محصول (JPG / PNG / WEBP):</label>
+                    <input type="file" id="prodImageFile" accept="image/png, image/jpeg, image/webp, image/gif">
+                </div>
+            </div>
+            <div style="margin-bottom: 14px;">
+                <label class="sub-info">توضیحات کوتاه محصول:</label>
+                <input type="text" id="prodDesc" placeholder="جنس، مدل، راهنمای سایز...">
+            </div>
+            <button class="btn-primary" id="createProdBtn" onclick="createNewProduct()">ثبت محصول در فروشگاه</button>
+            <div id="productMsg" style="margin-top: 10px; font-size: 13px;"></div>
         </div>
-        <button class="btn-primary" onclick="createDiscountCode()">ساخت کد تخفیف</button>
-        <div id="discountMsg" style="margin-top: 10px; font-size: 13px;"></div>
 
-        <div class="table-wrap" style="margin-top: 16px;">
-            <table>
-                <thead>
-                    <tr>
-                        <th>کد تخفیف</th>
-                        <th>نوع و مقدار</th>
-                        <th>تعداد استفاده</th>
-                        <th>وضعیت</th>
-                        <th>عملیات</th>
-                    </tr>
-                </thead>
-                <tbody id="discountsTableBody"></tbody>
-            </table>
+        <div class="panel">
+            <h2>مدیریت محصولات، تصاویر، رنگ‌بندی و موجودی انبار</h2>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>کد</th>
+                            <th>تصویر محصول</th>
+                            <th>نام محصول</th>
+                            <th>قیمت (تومان)</th>
+                            <th>رنگ‌ها و سایزها</th>
+                            <th>موجودی انبار</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="productsTableBody"></tbody>
+                </table>
+            </div>
         </div>
     </div>
 
-    <!-- تنظیمات فروشگاه، هزینه ارسال و پیام خوش‌آمدگویی -->
-    <div class="panel">
-        <h2>تنظیمات اختصاصی فروشگاه (ربات تلگرام، هزینه ارسال پستی و درگاه)</h2>
-        <div class="form-grid">
-            <div>
-                <label class="sub-info">نام فروشگاه:</label>
-                <input type="text" id="setStoreName">
+    <!-- تب ۴: گزارش فروش و کدهای تخفیف -->
+    <div id="pane_analytics" class="dash-pane" style="display: none;">
+        <div class="panel">
+            <div class="panel-header">
+                <h2>گزارش‌گیری دقیق فروش و کانال‌های جذب مشتری</h2>
+                <button class="btn-secondary" onclick="exportOrdersCsv()">دانلود گزارش اکسل سفارش‌ها (CSV)</button>
             </div>
-            <div>
-                <label class="sub-info">هزینه ارسال ثابت (تومان - 0 = ارسال رایگان):</label>
-                <input type="number" id="setShippingFee" min="0" value="0" placeholder="مثلا: 55000">
+            <div class="analytics-grid">
+                <div class="chart-card">
+                    <h3 class="chart-title">روند فروش ۷ روز اخیر (تومان)</h3>
+                    <div id="dailySalesChart"></div>
+                </div>
+                <div class="chart-card">
+                    <h3 class="chart-title">تفکیک کانال فروش و محصولات پرفروش</h3>
+                    <div class="channel-split">
+                        <span>فروش ربات تلگرام: <strong id="statTgRevenue">0 تومان</strong></span>
+                        <span>فروش سایت: <strong id="statWebRevenue">0 تومان</strong></span>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>محصول پرفروش</th>
+                                    <th>تعداد فروش</th>
+                                    <th>درآمد (تومان)</th>
+                                </tr>
+                            </thead>
+                            <tbody id="topProductsBody"></tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
-            <div>
-                <label class="sub-info">سقف خرید برای ارسال رایگان (تومان - 0 = غیرفعال):</label>
-                <input type="number" id="setFreeShippingThreshold" min="0" value="0" placeholder="مثلا: 1000000">
-            </div>
-            <div>
-                <label class="sub-info">توکن ربات تلگرام (از BotFather):</label>
-                <input type="text" id="setTgToken" class="ltr-input" placeholder="123456:ABC...">
-            </div>
-            <div>
-                <label class="sub-info">مرچنت‌کد زرین‌پال (یا mock برای تست):</label>
-                <input type="text" id="setMerchantId" class="ltr-input" placeholder="00000000-0000-0000-0000-000000000000">
-            </div>
-            <div>
-                <label class="sub-info">حالت درگاه پرداخت:</label>
-                <select id="setSandboxMode">
-                    <option value="1">سندباکس (تست آزمایشی)</option>
-                    <option value="0">عملیاتی (درگاه واقعی)</option>
+        </div>
+
+        <div class="panel">
+            <h2>مدیریت کدهای تخفیف فروشگاه</h2>
+            <div class="form-grid">
+                <input type="text" id="discCode" class="ltr-input" placeholder="کد تخفیف (مثلا: OFF20)">
+                <select id="discType">
+                    <option value="percent">تخفیف درصدی (%)</option>
+                    <option value="fixed">مبلغ ثابت (تومان)</option>
                 </select>
+                <input type="number" id="discValue" min="1" placeholder="مقدار (مثلا: 20 یا 50000)">
+                <input type="number" id="discMaxUses" min="0" value="0" placeholder="سقف استفاده (0 = نامحدود)">
             </div>
-            <div>
-                <label class="sub-info">زمان انتظار یادآوری سبد رهاشده (دقیقه):</label>
-                <input type="number" id="setAbandonedMinutes" min="1" value="30">
-            </div>
-        </div>
-        <div style="margin-bottom: 14px;">
-            <label class="sub-info">پیام خوش‌آمدگویی اختصاصی (می‌توانید از {name} برای نام مشتری و {store} برای نام فروشگاه استفاده کنید):</label>
-            <textarea id="setWelcomeMsg" placeholder="مثلا: سلام {name} عزیز! به فروشگاه {store} خوش آمدید."></textarea>
-        </div>
-        <button class="btn-primary" onclick="saveStoreSettings()">ذخیره تنظیمات فروشگاه و هزینه ارسال</button>
-        <div id="settingsMsg" style="margin-top: 10px; font-size: 13px;"></div>
-    </div>
+            <button class="btn-primary" onclick="createDiscountCode()">ساخت کد تخفیف</button>
+            <div id="discountMsg" style="margin-top: 10px; font-size: 13px;"></div>
 
-    <!-- افزودن محصول با قابلیت آپلود تصویر -->
-    <div class="panel">
-        <h2>افزودن محصول جدید همراه با تصویر</h2>
-        <div class="form-grid">
-            <div>
-                <label class="sub-info">نام محصول:</label>
-                <input type="text" id="prodName" placeholder="مثلا: کفش کتانی سفید">
+            <div class="table-wrap" style="margin-top: 16px;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>کد تخفیف</th>
+                            <th>نوع و مقدار</th>
+                            <th>تعداد استفاده</th>
+                            <th>وضعیت</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="discountsTableBody"></tbody>
+                </table>
             </div>
-            <div>
-                <label class="sub-info">قیمت (تومان):</label>
-                <input type="number" id="prodPrice" placeholder="مثلا: 1250000">
-            </div>
-            <div>
-                <label class="sub-info">تعداد موجودی:</label>
-                <input type="number" id="prodStock" placeholder="مثلا: 10">
-            </div>
-            <div>
-                <label class="sub-info">رنگ‌های موجود (با کاما):</label>
-                <input type="text" id="prodColors" placeholder="مشکی, سفید">
-            </div>
-            <div>
-                <label class="sub-info">سایزهای موجود (با کاما):</label>
-                <input type="text" id="prodSizes" placeholder="M, L, XL">
-            </div>
-            <div>
-                <label class="sub-info">تصویر محصول (JPG / PNG / WEBP):</label>
-                <input type="file" id="prodImageFile" accept="image/png, image/jpeg, image/webp, image/gif">
-            </div>
-        </div>
-        <div style="margin-bottom: 14px;">
-            <label class="sub-info">توضیحات کوتاه محصول:</label>
-            <input type="text" id="prodDesc" placeholder="جنس، مدل، راهنمای سایز...">
-        </div>
-        <button class="btn-primary" id="createProdBtn" onclick="createNewProduct()">ثبت محصول در فروشگاه</button>
-        <div id="productMsg" style="margin-top: 10px; font-size: 13px;"></div>
-    </div>
-
-    <!-- لیست محصولات -->
-    <div class="panel">
-        <h2>مدیریت محصولات، تصاویر، رنگ‌بندی و موجودی انبار</h2>
-        <div class="table-wrap">
-            <table>
-                <thead>
-                    <tr>
-                        <th>کد</th>
-                        <th>تصویر محصول</th>
-                        <th>نام محصول</th>
-                        <th>قیمت (تومان)</th>
-                        <th>رنگ‌ها و سایزها</th>
-                        <th>موجودی انبار</th>
-                        <th>عملیات</th>
-                    </tr>
-                </thead>
-                <tbody id="productsTableBody"></tbody>
-            </table>
         </div>
     </div>
 
-    <!-- لیست سفارش‌ها -->
-    <div class="panel">
-        <h2>سفارش‌ها، وضعیت ارسال و ثبت کد رهگیری پست</h2>
-        <div class="table-wrap">
-            <table>
-                <thead>
-                    <tr>
-                        <th>شماره</th>
-                        <th>محصول، رنگ و سایز</th>
-                        <th>گیرنده و تماس</th>
-                        <th>استان، شهر و آدرس پستی</th>
-                        <th>مبلغ، ارسال و تخفیف</th>
-                        <th>وضعیت مالی</th>
-                        <th>عملیات ارسال و کد رهگیری پست</th>
-                    </tr>
-                </thead>
-                <tbody id="ordersTableBody"></tbody>
-            </table>
+    <!-- تب ۵: تنظیمات فروشگاه و اطلاع‌رسانی تلگرام فروشنده -->
+    <div id="pane_settings" class="dash-pane" style="display: none;">
+        <div class="panel">
+            <h2>تنظیمات اختصاصی فروشگاه (اعلان آنی سفارش در تلگرام، ارسال پستی و درگاه)</h2>
+            <div class="form-grid">
+                <div>
+                    <label class="sub-info">نام فروشگاه:</label>
+                    <input type="text" id="setStoreName">
+                </div>
+                <div>
+                    <label class="sub-info">توکن ربات تلگرام (از BotFather):</label>
+                    <input type="text" id="setTgToken" class="ltr-input" placeholder="123456:ABC...">
+                </div>
+                <div>
+                    <label class="sub-info">آیدی عددی تلگرام فروشنده (برای دریافت آنی سفارش جدید):</label>
+                    <input type="text" id="setOwnerChatId" class="ltr-input" placeholder="مثلا: 123456789 (دستور /myid را به ربات بفرستید)">
+                </div>
+                <div>
+                    <label class="sub-info">هزینه ارسال ثابت (تومان - 0 = ارسال رایگان):</label>
+                    <input type="number" id="setShippingFee" min="0" value="0" placeholder="مثلا: 55000">
+                </div>
+                <div>
+                    <label class="sub-info">سقف خرید برای ارسال رایگان (تومان - 0 = غیرفعال):</label>
+                    <input type="number" id="setFreeShippingThreshold" min="0" value="0" placeholder="مثلا: 1000000">
+                </div>
+                <div>
+                    <label class="sub-info">مرچنت‌کد زرین‌پال (یا mock برای تست):</label>
+                    <input type="text" id="setMerchantId" class="ltr-input" placeholder="00000000-0000-0000-0000-000000000000">
+                </div>
+                <div>
+                    <label class="sub-info">حالت درگاه پرداخت:</label>
+                    <select id="setSandboxMode">
+                        <option value="1">سندباکس (تست آزمایشی)</option>
+                        <option value="0">عملیاتی (درگاه واقعی)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="sub-info">زمان انتظار یادآوری سبد رهاشده (دقیقه):</label>
+                    <input type="number" id="setAbandonedMinutes" min="1" value="30">
+                </div>
+            </div>
+            <div style="margin-bottom: 14px;">
+                <label class="sub-info">پیام خوش‌آمدگویی اختصاصی (می‌توانید از {name} برای نام مشتری و {store} برای نام فروشگاه استفاده کنید):</label>
+                <textarea id="setWelcomeMsg" placeholder="مثلا: سلام {name} عزیز! به فروشگاه {store} خوش آمدید."></textarea>
+            </div>
+            <button class="btn-primary" onclick="saveStoreSettings()">ذخیره تنظیمات فروشگاه و اعلان تلگرام</button>
+            <div id="settingsMsg" style="margin-top: 10px; font-size: 13px;"></div>
         </div>
     </div>
 </div>
 
 <script>
     let cachedOrdersList = [];
+    let allChatThreads = [];
+    let selectedChatCustomerId = "";
 
     function getStoreToken() {
         return sessionStorage.getItem("c2c_store_token") || "";
+    }
+
+    function switchDashTab(tabKey) {
+        const allKeys = ["orders", "chats", "products", "analytics", "settings"];
+        allKeys.forEach(function (k) {
+            const btn = document.getElementById("navTab_" + k);
+            const pane = document.getElementById("pane_" + k);
+            if (k === tabKey) {
+                btn.classList.add("active");
+                pane.style.display = "block";
+            } else {
+                btn.classList.remove("active");
+                pane.style.display = "none";
+            }
+        });
+
+        if (tabKey === "chats") {
+            loadChatThreads();
+        }
     }
 
     function switchAuthTab(tabName) {
@@ -941,6 +1149,112 @@ def render_dashboard_html():
         document.getElementById("authBox").style.display = "flex";
     }
 
+    async function loadChatThreads() {
+        const token = getStoreToken();
+        if (!token) {
+            return;
+        }
+        const listEl = document.getElementById("chatThreadsList");
+        listEl.innerHTML = "<p style='padding:14px; font-size:12px; color:#64748b;'>در حال بارگذاری گفت‌وگوها...</p>";
+
+        const res = await fetch("/admin/chats", {
+            headers: { "X-Store-Token": token }
+        });
+        if (!res.ok) {
+            listEl.innerHTML = "<p style='padding:14px; font-size:12px; color:#dc2626;'>خطا در دریافت مکالمات.</p>";
+            return;
+        }
+        const data = await res.json();
+        allChatThreads = data.threads || [];
+        renderChatThreadsList(allChatThreads);
+    }
+
+    function filterChatThreads() {
+        const q = document.getElementById("chatSearchInput").value.trim().toLowerCase();
+        if (!q) {
+            renderChatThreadsList(allChatThreads);
+            return;
+        }
+        const filtered = allChatThreads.filter(function (t) {
+            return String(t.customer_id || "").toLowerCase().includes(q) ||
+                   String(t.last_message || "").toLowerCase().includes(q);
+        });
+        renderChatThreadsList(filtered);
+    }
+
+    function renderChatThreadsList(threads) {
+        const listEl = document.getElementById("chatThreadsList");
+        listEl.innerHTML = "";
+
+        if (threads.length === 0) {
+            listEl.innerHTML = "<p style='padding:14px; font-size:12px; color:#64748b;'>هنوز مکالمه‌ای ثبت نشده است.</p>";
+            return;
+        }
+
+        threads.forEach(function (t) {
+            const div = document.createElement("div");
+            div.className = "thread-item" + (t.customer_id === selectedChatCustomerId ? " active" : "");
+            div.onclick = function () {
+                openChatThread(t.customer_id, t.channel, t.orders_count);
+            };
+
+            const orderTag = t.orders_count > 0
+                ? "<span class='badge badge-paid'>" + t.orders_count + " سفارش</span>"
+                : "<span class='badge badge-pending'>بدون سفارش</span>";
+
+            div.innerHTML =
+                "<div class='thread-top'>" +
+                    "<span class='thread-cid'>" + t.customer_id + "</span>" +
+                    orderTag +
+                "</div>" +
+                "<div class='thread-preview'>" + (t.last_message || "-") + "</div>" +
+                "<div class='thread-meta'>" +
+                    "<span>" + t.channel + " (" + t.message_count + " پیام)</span>" +
+                    "<span style='direction:ltr;'>" + (t.last_time || "") + "</span>" +
+                "</div>";
+            listEl.appendChild(div);
+        });
+    }
+
+    async function openChatThread(customerId, channelLabel, ordersCount) {
+        selectedChatCustomerId = customerId;
+        renderChatThreadsList(allChatThreads);
+
+        const titleEl = document.getElementById("activeThreadTitle");
+        const badgeEl = document.getElementById("activeThreadBadge");
+        const msgBox = document.getElementById("activeThreadMessages");
+
+        titleEl.textContent = "گفت‌وگو با مشتری: " + customerId;
+        badgeEl.textContent = channelLabel + " | تعداد سفارش‌های این مشتری: " + ordersCount;
+        msgBox.innerHTML = "<p style='color:#64748b; text-align:center;'>در حال دریافت پیام‌ها...</p>";
+
+        const token = getStoreToken();
+        const res = await fetch("/admin/chats/" + encodeURIComponent(customerId), {
+            headers: { "X-Store-Token": token }
+        });
+        if (!res.ok) {
+            msgBox.innerHTML = "<p style='color:#dc2626;'>خطا در بارگذاری پیام‌ها.</p>";
+            return;
+        }
+        const data = await res.json();
+        const messages = data.messages || [];
+        msgBox.innerHTML = "";
+
+        messages.forEach(function (m) {
+            const bubble = document.createElement("div");
+            const isUser = m.role === "user";
+            bubble.className = "hist-bubble " + (isUser ? "hist-user" : "hist-bot");
+            const senderTag = isUser ? "مشتری:" : "هوش مصنوعی فروشنده:";
+            bubble.innerHTML =
+                "<strong style='font-size:11px; display:block; margin-bottom:3px;'>" + senderTag + "</strong>" +
+                m.message_text +
+                (m.created_at ? "<span class='hist-time'>" + m.created_at + "</span>" : "");
+            msgBox.appendChild(bubble);
+        });
+
+        msgBox.scrollTop = msgBox.scrollHeight;
+    }
+
     async function uploadImageFile(fileObj) {
         const token = getStoreToken();
         const formData = new FormData();
@@ -993,6 +1307,7 @@ def render_dashboard_html():
             shipping_fee: parseInt(document.getElementById("setShippingFee").value, 10) || 0,
             free_shipping_threshold: parseInt(document.getElementById("setFreeShippingThreshold").value, 10) || 0,
             telegram_bot_token: document.getElementById("setTgToken").value.trim(),
+            owner_telegram_chat_id: document.getElementById("setOwnerChatId").value.trim(),
             zarinpal_merchant_id: document.getElementById("setMerchantId").value.trim(),
             zarinpal_sandbox: document.getElementById("setSandboxMode").value === "1",
             abandoned_cart_minutes: parseInt(document.getElementById("setAbandonedMinutes").value, 10) || 30,
@@ -1011,7 +1326,7 @@ def render_dashboard_html():
         const data = await response.json();
         if (response.ok && data.ok) {
             msgBox.style.color = "#16a34a";
-            msgBox.textContent = "تنظیمات فروشگاه و هزینه ارسال با موفقیت ذخیره شد.";
+            msgBox.textContent = "تنظیمات فروشگاه و اعلان تلگرام فروشنده با موفقیت ذخیره شد.";
             loadDashboardData();
         } else {
             msgBox.style.color = "#dc2626";
@@ -1228,6 +1543,7 @@ def render_dashboard_html():
         document.getElementById("setShippingFee").value = st.shipping_fee || 0;
         document.getElementById("setFreeShippingThreshold").value = st.free_shipping_threshold || 0;
         document.getElementById("setTgToken").value = st.telegram_bot_token || "";
+        document.getElementById("setOwnerChatId").value = st.owner_telegram_chat_id || "";
         document.getElementById("setMerchantId").value = st.zarinpal_merchant_id || "";
         document.getElementById("setSandboxMode").value = st.zarinpal_sandbox === 1 ? "1" : "0";
         document.getElementById("setAbandonedMinutes").value = st.abandoned_cart_minutes || 30;
