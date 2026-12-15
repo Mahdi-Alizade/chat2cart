@@ -1,9 +1,8 @@
 import os
 import secrets
-import datetime
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Request, Cookie, UploadFile, File, Form
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Cookie, UploadFile, File
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -37,6 +36,11 @@ class CartAddRequest(BaseModel):
     quantity: int = 1
     selected_color: Optional[str] = ""
     selected_size: Optional[str] = ""
+
+
+class OrderTrackRequest(BaseModel):
+    order_id: str
+    phone_number: str
 
 
 class RegisterStoreRequest(BaseModel):
@@ -138,7 +142,10 @@ def serve_home_storefront():
 def serve_specific_storefront(store_slug: str):
     store = database.get_store_by_slug(store_slug)
     if store is None:
-        return HTMLResponse(content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:50px;'>فروشگاه مورد نظر یافت نشد یا غیرفعال است.</h3>", status_code=404)
+        return HTMLResponse(
+            content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:50px;'>فروشگاه مورد نظر یافت نشد یا غیرفعال است.</h3>",
+            status_code=404
+        )
     index_path = os.path.join("frontend", "index.html")
     if os.path.exists(index_path):
         with open(index_path, "r", encoding="utf-8") as f:
@@ -170,6 +177,30 @@ def get_store_public_info(store_slug: str):
         },
         "products": products
     }
+
+
+@app.post("/api/store/{store_slug}/track-order")
+def track_store_order(store_slug: str, req: OrderTrackRequest):
+    store = database.get_store_by_slug(store_slug)
+    if store is None:
+        raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
+
+    clean_id_str = database.normalize_tracking_digits(req.order_id).replace("#", "")
+    if not clean_id_str.isdigit():
+        raise HTTPException(status_code=400, detail="لطفاً شماره سفارش را فقط به صورت عدد وارد کنید.")
+
+    order_info = database.lookup_order_by_id_and_phone(
+        store_id=store["id"],
+        order_id=int(clean_id_str),
+        raw_phone=req.phone_number
+    )
+    if order_info is None:
+        raise HTTPException(
+            status_code=404,
+            detail="سفارشی با این شماره سفارش و شماره موبایل در این فروشگاه یافت نشد."
+        )
+
+    return {"ok": True, "order": order_info}
 
 
 @app.post("/api/chat")
@@ -279,7 +310,10 @@ def clear_store_customer_cart(store_slug: str, customer_id: str):
 def sandbox_gateway_page(authority: str):
     order = database.get_order_by_authority(authority)
     if order is None:
-        return HTMLResponse(content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:40px;'>تراکنش یافت نشد.</h3>", status_code=404)
+        return HTMLResponse(
+            content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:40px;'>تراکنش یافت نشد.</h3>",
+            status_code=404
+        )
 
     store = database.get_store_by_id(order["store_id"])
     store_name = store["store_name"] if store is not None else "فروشگاه آنلاین"
@@ -293,7 +327,11 @@ def sandbox_gateway_page(authority: str):
         if it.get("selected_size"):
             meta.append(f"سایز: {it['selected_size']}")
         meta_str = f" ({' | '.join(meta)})" if meta else ""
-        items_html += f"<div style='padding:4px 0;border-bottom:1px dashed #e2e8f0;'>{idx}. {it['product_name']}{meta_str} — {it['quantity']} عدد ({it['line_total']:,} تومان)</div>"
+        items_html += (
+            f"<div style='padding:4px 0;border-bottom:1px dashed #e2e8f0;'>"
+            f"{idx}. {it['product_name']}{meta_str} — {it['quantity']} عدد ({it['line_total']:,} تومان)"
+            f"</div>"
+        )
 
     if items_html == "":
         items_html = f"<div>سفارش #{order['id']} ({order['quantity']} عدد)</div>"
