@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>پنل مدیریت فروشگاه | Chat2Cart</title>
+    <link rel="stylesheet" href="/static/css/admin.css">
+</head>
+<body>
+
+<div class="topbar">
+    <h1 id="topbarStoreTitle">پنل مدیریت فروشگاه | Chat2Cart</h1>
+    <div class="top-actions hidden" id="topbarActions">
+        <a id="storefrontLink" href="/" target="_blank" class="top-btn">مشاهده فروشگاه ↗</a>
+        <a href="/superadmin" class="top-btn">پنل سوپرادمین</a>
+        <button class="top-btn danger" onclick="logoutSeller()">خروج</button>
+    </div>
+</div>
+
+<!-- Authentication Section -->
+<div id="authSection" class="auth-wrapper">
+    <div class="auth-tabs">
+        <button class="auth-tab active" id="loginTabBtn" onclick="switchAuthTab('login')">ورود فروشنده</button>
+        <button class="auth-tab" id="registerTabBtn" onclick="switchAuthTab('register')">ساخت فروشگاه جدید</button>
+    </div>
+
+    <div id="loginFormBox">
+        <div class="form-group">
+            <label>ایمیل فروشگاه</label>
+            <input type="email" id="loginEmail" placeholder="admin@chat2cart.ir">
+        </div>
+        <div class="form-group">
+            <label>رمز عبور</label>
+            <input type="password" id="loginPassword" placeholder="رمز عبور" onkeydown="if(event.key==='Enter') submitLogin()">
+        </div>
+        <button class="btn" style="width:100%;" onclick="submitLogin()">ورود به داشبورد</button>
+    </div>
+
+    <div id="registerFormBox" class="hidden">
+        <div class="form-group">
+            <label>نام فروشگاه</label>
+            <input type="text" id="regStoreName" placeholder="مثلاً: بوتیک ماهور">
+        </div>
+        <div class="form-group">
+            <label>نامک انگلیسی لینک فروشگاه (slug)</label>
+            <input type="text" id="regSlug" placeholder="مثلاً: mahoor-shop">
+        </div>
+        <div class="form-group">
+            <label>نام مالک / فروشنده</label>
+            <input type="text" id="regOwnerName" placeholder="نام و نام خانوادگی">
+        </div>
+        <div class="form-group">
+            <label>ایمیل ورود</label>
+            <input type="email" id="regEmail" placeholder="shop@example.com">
+        </div>
+        <div class="form-group">
+            <label>رمز عبور (حداقل ۶ کاراکتر)</label>
+            <input type="password" id="regPassword" placeholder="رمز عبور دلخواه">
+        </div>
+        <button class="btn btn-green" style="width:100%;" onclick="submitRegister()">ثبت‌نام و ایجاد فروشگاه</button>
+    </div>
+
+    <p id="authError" style="color:#dc2626;font-size:12.5px;text-align:center;margin-top:12px;"></p>
+</div>
+
+<!-- Dashboard Section -->
+<div id="dashboardSection" class="container hidden">
+
+    <div class="nav-tabs">
+        <button class="nav-tab active" data-tab="analytics" onclick="switchTab('analytics', this)">تحلیل و گزارش فروش</button>
+        <button class="nav-tab" data-tab="orders" onclick="switchTab('orders', this)">
+            سفارش‌ها و ارسال
+            <span class="tab-badge hidden" id="unshippedBadge">0</span>
+        </button>
+        <button class="nav-tab" data-tab="products" onclick="switchTab('products', this)">
+            مدیریت محصولات
+            <span class="tab-badge hidden" id="lowStockBadge">0</span>
+        </button>
+        <button class="nav-tab" data-tab="discounts" onclick="switchTab('discounts', this)">کدهای تخفیف</button>
+        <button class="nav-tab" data-tab="chats" onclick="switchTab('chats', this)">گفتگوهای مشتریان</button>
+        <button class="nav-tab" data-tab="settings" onclick="switchTab('settings', this)">تنظیمات و اتصال</button>
+    </div>
+
+    <!-- TAB 1: ANALYTICS & SALES REPORT -->
+    <div id="tab_analytics">
+        <div class="card" style="padding:14px 18px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                <div>
+                    <strong style="font-size:15px;">گزارش تحلیلی فروش فروشگاه</strong>
+                    <span class="sub-info" id="analyticsDateRange">در حال محاسبه بازه زمانی...</span>
+                </div>
+                <div class="toolbar-row">
+                    <button class="pill-btn" data-days="7" onclick="loadAnalytics(7)">۷ روز گذشته</button>
+                    <button class="pill-btn active" data-days="14" onclick="loadAnalytics(14)">۱۴ روز گذشته</button>
+                    <button class="pill-btn" data-days="30" onclick="loadAnalytics(30)">۳۰ روز گذشته</button>
+                    <button class="pill-btn" data-days="90" onclick="loadAnalytics(90)">۹۰ روز گذشته</button>
+                    <button class="btn btn-outline btn-sm" onclick="exportDailyCsv()">خروجی CSV روزانه</button>
+                    <button class="btn btn-outline btn-sm" onclick="exportTopProductsCsv()">خروجی CSV کالاها</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="stats-grid">
+            <div class="stat-card green">
+                <div class="stat-title">درآمد نهایی دوره انتخابی</div>
+                <div class="stat-value" id="anRevenue">0 تومان</div>
+                <div class="stat-trend trend-flat" id="anRevenueTrend">بدون تغییر نسبت به دوره قبل</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">سفارش‌های پرداخت‌شده</div>
+                <div class="stat-value" id="anPaidOrders">0 سفارش</div>
+                <div class="stat-trend trend-flat" id="anOrdersTrend">بدون تغییر نسبت به دوره قبل</div>
+            </div>
+            <div class="stat-card purple">
+                <div class="stat-title">میانگین ارزش هر سفارش (AOV)</div>
+                <div class="stat-value" id="anAov">0 تومان</div>
+                <div class="stat-trend trend-flat" id="anUnitsSold">کل اقلام فروخته‌شده: 0 عدد</div>
+            </div>
+            <div class="stat-card amber">
+                <div class="stat-title">نرخ تبدیل سفارش به پرداخت</div>
+                <div class="stat-value" id="anConversion">0%</div>
+                <div class="stat-trend trend-flat" id="anPendingCount">در انتظار پرداخت: 0 سفارش</div>
+            </div>
+            <div class="stat-card slate">
+                <div class="stat-title">بهترین روز فروش دوره</div>
+                <div class="stat-value" id="anBestDayDate" style="font-size:17px;">-</div>
+                <div class="stat-trend trend-flat" id="anBestDayRev">هنوز فروش موفقی ثبت نشده</div>
+            </div>
+        </div>
+
+        <div class="analytics-split">
+            <div class="card">
+                <div class="card-header">
+                    <h2>نمودار روند فروش روزانه</h2>
+                    <div class="toolbar-row">
+                        <button class="pill-btn active" id="metricRevenueBtn" onclick="setChartMetric('revenue')">مبلغ (تومان)</button>
+                        <button class="pill-btn" id="metricOrdersBtn" onclick="setChartMetric('orders_count')">تعداد سفارش</button>
+                        <span style="color:#cbd5e1;">|</span>
+                        <button class="pill-btn active" id="modeBarBtn" onclick="setChartMode('bar')">میله‌ای</button>
+                        <button class="pill-btn" id="modeLineBtn" onclick="setChartMode('line')">خطی</button>
+                    </div>
+                </div>
+                <div class="chart-stage" id="chartStage" dir="ltr">
+                    <div class="chart-tooltip" id="chartTooltip"></div>
+                    <div id="dailyChartWrap"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px;font-size:12px;color:#64748b;">
+                    <span id="anShippingNote">جمع هزینه ارسال دریافتی: 0 تومان</span>
+                    <span id="anDiscountNote">جمع تخفیف اعمال‌شده: 0 تومان</span>
+                </div>
+            </div>
+
+            <div>
+                <div class="card">
+                    <div class="card-header">
+                        <h2>سهم کانال‌های فروش</h2>
+                    </div>
+                    <div class="progress-item">
+                        <div class="progress-label-row">
+                            <strong>ربات تلگرام</strong>
+                            <span id="chTgStats">0 تومان (0%)</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill blue" id="chTgBar" style="width:0%;"></div>
+                        </div>
+                        <span class="sub-info" id="chTgOrders">0 سفارش موفق</span>
+                    </div>
+                    <div class="progress-item" style="margin-bottom:4px;">
+                        <div class="progress-label-row">
+                            <strong>فروشگاه وب‌سایت</strong>
+                            <span id="chWebStats">0 تومان (0%)</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill green" id="chWebBar" style="width:0%;"></div>
+                        </div>
+                        <span class="sub-info" id="chWebOrders">0 سفارش موفق</span>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>وضعیت ارسال سفارش‌های دوره</h2>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center;">
+                        <div style="background:#eef2ff;padding:12px 6px;border-radius:9px;">
+                            <div style="font-size:18px;font-weight:bold;color:#3730a3;" id="fulfPreparing">0</div>
+                            <div style="font-size:11.5px;color:#475569;margin-top:3px;">آماده‌سازی</div>
+                        </div>
+                        <div style="background:#dbeafe;padding:12px 6px;border-radius:9px;">
+                            <div style="font-size:18px;font-weight:bold;color:#1e40af;" id="fulfShipped">0</div>
+                            <div style="font-size:11.5px;color:#475569;margin-top:3px;">ارسال‌شده</div>
+                        </div>
+                        <div style="background:#dcfce7;padding:12px 6px;border-radius:9px;">
+                            <div style="font-size:18px;font-weight:bold;color:#166534;" id="fulfDelivered">0</div>
+                            <div style="font-size:11.5px;color:#475569;margin-top:3px;">تحویل‌شده</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>پرفروش‌ترین کالاها در بازه انتخابی</h2>
+                <span class="sub-info" style="margin:0;">مرتب‌شده بر اساس بیشترین مبلغ فروش کالا (تومان)</span>
+            </div>
+            <div id="topProductsBars" style="margin-bottom:16px;"></div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>رتبه</th>
+                            <th>نام محصول</th>
+                            <th>تعداد فروش</th>
+                            <th>تعداد سفارش</th>
+                            <th>فروش کالا</th>
+                            <th>سهم از فروش</th>
+                            <th>موجودی فعلی</th>
+                        </tr>
+                    </thead>
+                    <tbody id="topProductsTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 2: ORDERS & FULFILLMENT -->
+    <div id="tab_orders" class="hidden">
+        <div class="stats-grid">
+            <div class="stat-card green">
+                <div class="stat-title">کل فروش موفق از ابتدا</div>
+                <div class="stat-value" id="allTimeRevenue">0 تومان</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">کل سفارش‌های پرداخت‌شده</div>
+                <div class="stat-value" id="allTimePaidCount">0</div>
+            </div>
+            <div class="stat-card amber">
+                <div class="stat-title">در انتظار ارسال</div>
+                <div class="stat-value" id="allTimeUnshipped">0</div>
+            </div>
+            <div class="stat-card slate">
+                <div class="stat-title">پرداخت‌نشده / رهاشده</div>
+                <div class="stat-value" id="allTimePending">0</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>لیست سفارش‌ها و ثبت کد رهگیری پست</h2>
+                <div class="toolbar-row">
+                    <select id="orderStatusFilter" onchange="renderOrdersTable()">
+                        <option value="all">همه سفارش‌ها</option>
+                        <option value="paid">فقط پرداخت‌شده</option>
+                        <option value="pending">فقط در انتظار پرداخت</option>
+                        <option value="preparing">فقط در صف ارسال</option>
+                    </select>
+                    <button class="btn btn-outline btn-sm" onclick="runAbandonedReminders()">ارسال یادآوری سبدهای رهاشده</button>
+                </div>
+            </div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>سفارش</th>
+                            <th>اقلام سبد خرید</th>
+                            <th>گیرنده و آدرس</th>
+                            <th>مبلغ کل</th>
+                            <th>پرداخت</th>
+                            <th>وضعیت و کد رهگیری پست</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ordersTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 3: PRODUCTS -->
+    <div id="tab_products" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>افزودن محصول جدید</h2>
+            </div>
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>نام محصول</label>
+                    <input type="text" id="prodName" placeholder="مثلاً: هودی دورس ضخیم">
+                </div>
+                <div class="form-group">
+                    <label>قیمت (تومان)</label>
+                    <input type="number" id="prodPrice" placeholder="850000">
+                </div>
+                <div class="form-group">
+                    <label>موجودی انبار</label>
+                    <input type="number" id="prodStock" placeholder="15">
+                </div>
+                <div class="form-group">
+                    <label>رنگ‌ها (با کاما جدا کنید)</label>
+                    <input type="text" id="prodColors" placeholder="مشکی, طوسی, کرم">
+                </div>
+                <div class="form-group">
+                    <label>سایزها (با کاما جدا کنید)</label>
+                    <input type="text" id="prodSizes" placeholder="M, L, XL">
+                </div>
+                <div class="form-group">
+                    <label>آپلود تصویر محصول</label>
+                    <input type="file" id="prodImageFile" accept="image/*" onchange="uploadProductImage()">
+                    <input type="hidden" id="prodImageUrl">
+                    <span class="sub-info" id="prodImageStatus"></span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>توضیحات کوتاه محصول</label>
+                <textarea id="prodDesc" placeholder="جنس، راهنمای سایز یا نکات نگهداری..."></textarea>
+            </div>
+            <button class="btn btn-green" onclick="submitNewProduct()">ثبت محصول در فروشگاه</button>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>لیست محصولات و مدیریت موجودی</h2>
+            </div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>تصویر</th>
+                            <th>نام و ویژگی‌ها</th>
+                            <th>قیمت (تومان)</th>
+                            <th>موجودی فعلی</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="productsTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 4: DISCOUNTS -->
+    <div id="tab_discounts" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>ساخت کد تخفیف جدید</h2>
+            </div>
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>کد تخفیف (حروف انگلیسی)</label>
+                    <input type="text" id="discCode" placeholder="مثلاً: YALDA20">
+                </div>
+                <div class="form-group">
+                    <label>نوع تخفیف</label>
+                    <select id="discType">
+                        <option value="percent">درصدی (%)</option>
+                        <option value="fixed">مبلغ ثابت (تومان)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>مقدار تخفیف</label>
+                    <input type="number" id="discValue" placeholder="20 یا 100000">
+                </div>
+                <div class="form-group">
+                    <label>سقف تعداد استفاده (۰ = نامحدود)</label>
+                    <input type="number" id="discMaxUses" value="0">
+                </div>
+            </div>
+            <button class="btn btn-green" onclick="submitNewDiscount()">ایجاد کد تخفیف</button>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>کدهای تخفیف ثبت‌شده</h2>
+            </div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>کد</th>
+                            <th>مقدار</th>
+                            <th>تعداد استفاده</th>
+                            <th>وضعیت</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="discountsTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 5: CHATS CRM -->
+    <div id="tab_chats" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>تاریخچه گفتگوهای مشتریان با دستیار فروش</h2>
+            </div>
+            <div class="chat-layout">
+                <div class="thread-list" id="chatThreadList"></div>
+                <div class="chat-view" id="chatThreadView">
+                    <div style="text-align:center;color:#64748b;margin-top:80px;font-size:13px;">برای مشاهده جزئیات گفتگو، یکی از مشتریان را از لیست انتخاب کنید.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 6: SETTINGS -->
+    <div id="tab_settings" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>تنظیمات فروشگاه، ارسال پستی، درگاه زرین‌پال و تلگرام</h2>
+            </div>
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>نام نمایشی فروشگاه</label>
+                    <input type="text" id="setStoreName">
+                </div>
+                <div class="form-group">
+                    <label>هزینه ارسال پستی (تومان)</label>
+                    <input type="number" id="setShippingFee">
+                </div>
+                <div class="form-group">
+                    <label>سقف ارسال رایگان (۰ = غیرفعال)</label>
+                    <input type="number" id="setFreeThreshold">
+                </div>
+                <div class="form-group">
+                    <label>زمان یادآوری سبد رهاشده (دقیقه)</label>
+                    <input type="number" id="setAbandonedMins" min="5">
+                </div>
+                <div class="form-group">
+                    <label>توکن ربات تلگرام فروشگاه</label>
+                    <input type="text" id="setTgToken" dir="ltr" placeholder="123456:ABC-DEF...">
+                </div>
+                <div class="form-group">
+                    <label>شناسه عددی تلگرام مدیر (Chat ID برای اعلان)</label>
+                    <input type="text" id="setOwnerChatId" dir="ltr" placeholder="123456789">
+                </div>
+                <div class="form-group">
+                    <label>مرچنت‌کد زرین‌پال (۳۶ کاراکتر)</label>
+                    <input type="text" id="setMerchantId" dir="ltr" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+                </div>
+                <div class="form-group">
+                    <label>حالت درگاه پرداخت</label>
+                    <select id="setSandbox">
+                        <option value="true">آزمایشی (Sandbox)</option>
+                        <option value="false">واقعی (Production)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>پیام خوش‌آمدگویی ربات و سایت (قابل استفاده از {store} و {name})</label>
+                <textarea id="setWelcomeMsg" placeholder="سلام {name}! به {store} خوش آمدید..."></textarea>
+            </div>
+            <div class="toolbar-row">
+                <button class="btn btn-green" onclick="saveStoreSettings()">ذخیره تنظیمات فروشگاه</button>
+                <button class="btn btn-outline" onclick="testTelegramAlert()">تست ارسال اعلان به تلگرام مدیر</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/static/js/admin.js"></script>
+</body>
+</html>
