@@ -48,6 +48,37 @@ def split_csv_options(raw_str):
     return [p for p in parts if p != ""]
 
 
+def gregorian_to_jalali(gy, gm, gd):
+    g_d_m = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (
+        355666 + (365 * gy)
+        + ((gy2 + 3) // 4)
+        - ((gy2 + 99) // 100)
+        + ((gy2 + 399) // 400)
+        + gd + g_d_m[gm - 1]
+    )
+    jy = -1595 + (33 * (days // 12053))
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + (days // 31)
+        jd = 1 + (days % 31)
+    else:
+        jm = 7 + ((days - 186) // 30)
+        jd = 1 + ((days - 186) % 30)
+    return jy, jm, jd
+
+
+def format_jalali_pair(date_obj):
+    jy, jm, jd = gregorian_to_jalali(date_obj.year, date_obj.month, date_obj.day)
+    return f"{jy:04d}/{jm:02d}/{jd:02d}", f"{jm:02d}/{jd:02d}"
+
+
 def init_db():
     conn = get_connection()
     cur = conn.cursor()
@@ -884,6 +915,259 @@ def lookup_order_by_id_and_phone(store_id, order_id, raw_phone):
         "province": order["province"],
         "city": order["city"],
         "items": items
+    }
+
+
+# --- Sales Analytics & Reporting ---
+
+def get_store_sales_analytics(store_id=1, days=14):
+    safe_days = max(1, min(365, int(days or 14)))
+    today = datetime.datetime.utcnow().date()
+    start_date = today - datetime.timedelta(days=safe_days - 1)
+    prev_end = start_date - datetime.timedelta(days=1)
+    prev_start = prev_end - datetime.timedelta(days=safe_days - 1)
+
+    start_iso = start_date.isoformat()
+    end_iso = today.isoformat()
+    prev_start_iso = prev_start.isoformat()
+    prev_end_iso = prev_end.isoformat()
+
+    daily_map = {}
+    for offset in range(safe_days):
+        d = start_date + datetime.timedelta(days=offset)
+        d_iso = d.isoformat()
+        jalali_full, jalali_short = format_jalali_pair(d)
+        daily_map[d_iso] = {
+            "date": d_iso,
+            "jalali_date": jalali_full,
+            "short_label": jalali_short,
+            "revenue": 0,
+            "orders_count": 0,
+            "units_sold": 0,
+            "pending_count": 0
+        }
+
+    conn = get_connection()
+    cur = conn.cursor()
+
+    cur.execute("SELECT id, name, stock, price FROM products WHERE store_id = ?", (store_id,))
+    products_map = {r["id"]: dict(r) for r in cur.fetchall()}
+
+    cur.execute("""
+        SELECT id, customer_id, product_id, quantity, total_amount, shipping_cost,
+               discount_amount, status, fulfillment_status, substr(created_at, 1, 10) AS order_date
+        FROM orders
+        WHERE store_id = ?
+          AND substr(created_at, 1, 10) >= ?
+          AND substr(created_at, 1, 10) <= ?
+    """, (store_id, prev_start_iso, end_iso))
+    all_window_orders = [dict(r) for r in cur.fetchall()]
+
+    cur.execute("""
+        SELECT oi.order_id, oi.product_id, oi.product_name, oi.quantity, oi.line_total
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.store_id = ?
+          AND o.status = 'paid'
+          AND substr(o.created_at, 1, 10) >= ?
+          AND substr(o.created_at, 1, 10) <= ?
+    """, (store_id, start_iso, end_iso))
+    item_rows = [dict(r) for r in cur.fetchall()]
+    conn.close()
+
+    total_revenue = 0
+    paid_orders_count = 0
+    pending_orders_count = 0
+    total_orders_in_period = 0
+    shipping_total = 0
+    discount_total = 0
+    prev_revenue = 0
+    prev_orders_count = 0
+
+    channel_stats = {
+        "telegram": {"revenue": 0, "orders_count": 0, "share_percent": 0.0},
+        "web": {"revenue": 0, "orders_count": 0, "share_percent": 0.0}
+    }
+    fulfillment_stats = {
+        "preparing": 0,
+        "shipped": 0,
+        "delivered": 0
+    }
+
+    current_paid_orders = {}
+
+    for ord_row in all_window_orders:
+        od = ord_row["order_date"]
+        is_paid = ord_row["status"] == "paid"
+        amt = int(ord_row["total_amount"] or 0)
+
+        if prev_start_iso <= od <= prev_end_iso:
+            if is_paid:
+                prev_revenue += amt
+                prev_orders_count += 1
+            continue
+
+        if od not in daily_map:
+            continue
+
+        total_orders_in_period += 1
+        if is_paid:
+            current_paid_orders[ord_row["id"]] = ord_row
+            paid_orders_count += 1
+            total_revenue += amt
+            shipping_total += int(ord_row.get("shipping_cost") or 0)
+            discount_total += int(ord_row.get("discount_amount") or 0)
+
+            daily_map[od]["revenue"] += amt
+            daily_map[od]["orders_count"] += 1
+
+            ch_key = "telegram" if str(ord_row["customer_id"]).startswith("tg_") else "web"
+            channel_stats[ch_key]["revenue"] += amt
+            channel_stats[ch_key]["orders_count"] += 1
+
+            fs = ord_row.get("fulfillment_status", "preparing")
+            if fs in fulfillment_stats:
+                fulfillment_stats[fs] += 1
+            else:
+                fulfillment_stats["preparing"] += 1
+        else:
+            pending_orders_count += 1
+            daily_map[od]["pending_count"] += 1
+
+    # Aggregate sold products (with fallback for legacy single-product orders without order_items)
+    product_agg = {}
+    orders_with_items = set()
+    units_by_order = {}
+
+    for it in item_rows:
+        oid = it["order_id"]
+        if oid not in current_paid_orders:
+            continue
+        orders_with_items.add(oid)
+        pid = it["product_id"]
+        qty = int(it["quantity"] or 0)
+        line_rev = int(it["line_total"] or 0)
+        units_by_order[oid] = units_by_order.get(oid, 0) + qty
+
+        if pid not in product_agg:
+            prod_meta = products_map.get(pid)
+            product_agg[pid] = {
+                "product_id": pid,
+                "product_name": (prod_meta["name"] if prod_meta else it["product_name"]),
+                "units_sold": 0,
+                "order_ids": set(),
+                "revenue": 0,
+                "current_stock": (int(prod_meta["stock"]) if prod_meta else 0),
+                "is_deleted": (prod_meta is None)
+            }
+        product_agg[pid]["units_sold"] += qty
+        product_agg[pid]["order_ids"].add(oid)
+        product_agg[pid]["revenue"] += line_rev
+
+    for oid, ord_row in current_paid_orders.items():
+        if oid in orders_with_items:
+            continue
+        pid = ord_row["product_id"]
+        qty = int(ord_row["quantity"] or 0)
+        approx_line_rev = max(
+            0,
+            int(ord_row["total_amount"] or 0)
+            - int(ord_row.get("shipping_cost") or 0)
+            + int(ord_row.get("discount_amount") or 0)
+        )
+        units_by_order[oid] = units_by_order.get(oid, 0) + qty
+
+        if pid not in product_agg:
+            prod_meta = products_map.get(pid)
+            product_agg[pid] = {
+                "product_id": pid,
+                "product_name": (prod_meta["name"] if prod_meta else f"محصول #{pid}"),
+                "units_sold": 0,
+                "order_ids": set(),
+                "revenue": 0,
+                "current_stock": (int(prod_meta["stock"]) if prod_meta else 0),
+                "is_deleted": (prod_meta is None)
+            }
+        product_agg[pid]["units_sold"] += qty
+        product_agg[pid]["order_ids"].add(oid)
+        product_agg[pid]["revenue"] += approx_line_rev
+
+    total_units_sold = 0
+    for oid, ord_row in current_paid_orders.items():
+        units = units_by_order.get(oid, int(ord_row["quantity"] or 0))
+        total_units_sold += units
+        od = ord_row["order_date"]
+        if od in daily_map:
+            daily_map[od]["units_sold"] += units
+
+    total_product_revenue = sum(p["revenue"] for p in product_agg.values())
+    top_products = []
+    for p in product_agg.values():
+        share = round((p["revenue"] / total_product_revenue) * 100, 1) if total_product_revenue > 0 else 0.0
+        top_products.append({
+            "product_id": p["product_id"],
+            "product_name": p["product_name"],
+            "units_sold": p["units_sold"],
+            "order_count": len(p["order_ids"]),
+            "revenue": p["revenue"],
+            "share_percent": share,
+            "current_stock": p["current_stock"],
+            "is_deleted": p["is_deleted"]
+        })
+    top_products.sort(key=lambda x: (x["revenue"], x["units_sold"]), reverse=True)
+
+    if total_revenue > 0:
+        channel_stats["telegram"]["share_percent"] = round((channel_stats["telegram"]["revenue"] / total_revenue) * 100, 1)
+        channel_stats["web"]["share_percent"] = round((channel_stats["web"]["revenue"] / total_revenue) * 100, 1)
+
+    if prev_revenue > 0:
+        growth_percent = round(((total_revenue - prev_revenue) / prev_revenue) * 100, 1)
+    elif total_revenue > 0:
+        growth_percent = 100.0
+    else:
+        growth_percent = 0.0
+
+    if prev_orders_count > 0:
+        orders_growth_percent = round(((paid_orders_count - prev_orders_count) / prev_orders_count) * 100, 1)
+    elif paid_orders_count > 0:
+        orders_growth_percent = 100.0
+    else:
+        orders_growth_percent = 0.0
+
+    conversion_rate = round((paid_orders_count / total_orders_in_period) * 100, 1) if total_orders_in_period > 0 else 0.0
+    average_order_value = int(total_revenue / paid_orders_count) if paid_orders_count > 0 else 0
+
+    daily_series = list(daily_map.values())
+    best_day_row = max(daily_series, key=lambda x: (x["revenue"], x["orders_count"]), default=None)
+    best_day = best_day_row if (best_day_row and best_day_row["revenue"] > 0) else None
+
+    start_jalali, _ = format_jalali_pair(start_date)
+    end_jalali, _ = format_jalali_pair(today)
+
+    return {
+        "days": safe_days,
+        "start_date_jalali": start_jalali,
+        "end_date_jalali": end_jalali,
+        "summary": {
+            "total_revenue": total_revenue,
+            "prev_revenue": prev_revenue,
+            "growth_percent": growth_percent,
+            "paid_orders_count": paid_orders_count,
+            "prev_orders_count": prev_orders_count,
+            "orders_growth_percent": orders_growth_percent,
+            "total_orders_in_period": total_orders_in_period,
+            "pending_orders_count": pending_orders_count,
+            "conversion_rate": conversion_rate,
+            "total_units_sold": total_units_sold,
+            "average_order_value": average_order_value,
+            "shipping_total": shipping_total,
+            "discount_total": discount_total,
+            "best_day": best_day
+        },
+        "daily_series": daily_series,
+        "top_products": top_products,
+        "channel_breakdown": channel_stats,
+        "fulfillment_breakdown": fulfillment_stats
     }
 
 
