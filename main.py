@@ -530,6 +530,13 @@ def api_admin_summary(seller_session: Optional[str] = Cookie(default=None)):
     return admin_panel.build_dashboard_summary(store_id=store["id"])
 
 
+@app.get("/api/admin/analytics")
+def api_admin_analytics(days: int = 14, seller_session: Optional[str] = Cookie(default=None)):
+    store = get_authenticated_seller(seller_session)
+    safe_days = max(1, min(365, int(days or 14)))
+    return database.get_store_sales_analytics(store_id=store["id"], days=safe_days)
+
+
 @app.post("/api/admin/settings")
 def api_admin_update_settings(req: StoreSettingsUpdateRequest, seller_session: Optional[str] = Cookie(default=None)):
     store = get_authenticated_seller(seller_session)
