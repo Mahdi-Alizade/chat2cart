@@ -13,6 +13,7 @@ def build_dashboard_summary(store_id=1, analytics_days=14):
     products = database.get_all_products(store_id=store_id)
     orders = database.get_all_orders(store_id=store_id)
     discounts = database.get_store_discount_codes(store_id=store_id)
+    reviews = database.get_store_reviews_admin(store_id=store_id)
     chat_threads = database.get_store_chat_threads(store_id=store_id)
     analytics = database.get_store_sales_analytics(store_id=store_id, days=analytics_days)
 
@@ -21,6 +22,7 @@ def build_dashboard_summary(store_id=1, analytics_days=14):
     total_revenue = sum(int(o["total_amount"] or 0) for o in paid_orders)
     low_stock_count = sum(1 for p in products if int(p["stock"] or 0) <= 5)
     unshipped_paid_count = sum(1 for o in paid_orders if o.get("fulfillment_status") == "preparing")
+    pending_reviews_count = sum(1 for r in reviews if r.get("status") == "pending")
 
     safe_store = {
         "id": store["id"],
@@ -48,11 +50,13 @@ def build_dashboard_summary(store_id=1, analytics_days=14):
             "pending_orders_count": len(pending_orders),
             "products_count": len(products),
             "low_stock_count": low_stock_count,
-            "unshipped_paid_count": unshipped_paid_count
+            "unshipped_paid_count": unshipped_paid_count,
+            "pending_reviews_count": pending_reviews_count
         },
         "products": products,
         "orders": orders,
         "discounts": discounts,
+        "reviews": reviews,
         "chat_threads": chat_threads,
         "analytics": analytics
     }
