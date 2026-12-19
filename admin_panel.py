@@ -1,113 +1,61 @@
 import database
 
 
-def build_dashboard_summary(store_id=1):
+def build_dashboard_summary(store_id=1, analytics_days=14):
     store = database.get_store_by_id(store_id)
+    if store is None:
+        return {}
+
     products = database.get_all_products(store_id=store_id)
     orders = database.get_all_orders(store_id=store_id)
     discounts = database.get_store_discount_codes(store_id=store_id)
     chat_threads = database.get_store_chat_threads(store_id=store_id)
+    analytics = database.get_store_sales_analytics(store_id=store_id, days=analytics_days)
 
-    product_names = {}
-    low_stock_count = 0
-    for p in products:
-        product_names[p["id"]] = p["name"]
-        if p["stock"] <= 3:
-            low_stock_count = low_stock_count + 1
+    paid_orders = [o for o in orders if o["status"] == "paid"]
+    pending_orders = [o for o in orders if o["status"] != "paid"]
+    total_revenue = sum(int(o["total_amount"] or 0) for o in paid_orders)
+    low_stock_count = sum(1 for p in products if int(p["stock"] or 0) <= 5)
+    unshipped_paid_count = sum(1 for o in paid_orders if o.get("fulfillment_status") == "preparing")
 
-    total_revenue = 0
-    total_discount_given = 0
-    total_shipping_collected = 0
-    paid_orders_count = 0
-    pending_orders_count = 0
-    preparing_orders_count = 0
-    shipped_orders_count = 0
-
-    enriched_orders = []
-    for ord_item in orders:
-        if ord_item["status"] == "paid":
-            total_revenue = total_revenue + ord_item["total_amount"]
-            total_discount_given = total_discount_given + ord_item["discount_amount"]
-            total_shipping_collected = total_shipping_collected + ord_item["shipping_cost"]
-            paid_orders_count = paid_orders_count + 1
-            if ord_item["fulfillment_status"] == "preparing":
-                preparing_orders_count = preparing_orders_count + 1
-            elif ord_item["fulfillment_status"] == "shipped":
-                shipped_orders_count = shipped_orders_count + 1
-        else:
-            pending_orders_count = pending_orders_count + 1
-
-        prod_title = product_names.get(ord_item["product_id"], "محصول حذف‌شده")
-        items_list = ord_item.get("items") or []
-        summary_label = ord_item.get("items_summary") or prod_title
-
-        enriched_orders.append({
-            "id": ord_item["id"],
-            "customer_id": ord_item["customer_id"],
-            "product_name": prod_title,
-            "items_summary": summary_label,
-            "items": items_list,
-            "quantity": ord_item["quantity"],
-            "selected_color": ord_item["selected_color"],
-            "selected_size": ord_item["selected_size"],
-            "total_amount": ord_item["total_amount"],
-            "shipping_cost": ord_item["shipping_cost"],
-            "discount_code": ord_item["discount_code"],
-            "discount_amount": ord_item["discount_amount"],
-            "status": ord_item["status"],
-            "fulfillment_status": ord_item["fulfillment_status"],
-            "tracking_code": ord_item["tracking_code"],
-            "shipped_at": ord_item["shipped_at"],
-            "ref_id": ord_item["ref_id"],
-            "recipient_name": ord_item["recipient_name"],
-            "phone_number": ord_item["phone_number"],
-            "province": ord_item["province"],
-            "city": ord_item["city"],
-            "shipping_address": ord_item["shipping_address"],
-            "postal_code": ord_item["postal_code"],
-            "created_at": ord_item["created_at"],
-            "reminder_sent": ord_item["reminder_sent"]
-        })
+    safe_store = {
+        "id": store["id"],
+        "store_name": store["store_name"],
+        "slug": store["slug"],
+        "owner_name": store.get("owner_name", ""),
+        "email": store.get("email", ""),
+        "telegram_bot_token": store.get("telegram_bot_token", ""),
+        "zarinpal_merchant_id": store.get("zarinpal_merchant_id", ""),
+        "zarinpal_sandbox": bool(store.get("zarinpal_sandbox", 1)),
+        "abandoned_cart_minutes": store.get("abandoned_cart_minutes", 30),
+        "welcome_message": store.get("welcome_message", ""),
+        "shipping_fee": store.get("shipping_fee", 0),
+        "free_shipping_threshold": store.get("free_shipping_threshold", 0),
+        "owner_telegram_chat_id": store.get("owner_telegram_chat_id", ""),
+        "plan_type": store.get("plan_type", "free"),
+        "max_orders_limit": store.get("max_orders_limit", 100)
+    }
 
     return {
-        "store": {
-            "id": store["id"],
-            "slug": store["slug"],
-            "store_name": store["store_name"],
-            "owner_name": store["owner_name"],
-            "email": store["email"],
-            "api_token": store["api_token"],
-            "telegram_bot_token": store["telegram_bot_token"],
-            "zarinpal_merchant_id": store["zarinpal_merchant_id"],
-            "zarinpal_sandbox": bool(store["zarinpal_sandbox"]),
-            "abandoned_cart_minutes": store["abandoned_cart_minutes"],
-            "welcome_message": store["welcome_message"],
-            "shipping_fee": store["shipping_fee"],
-            "free_shipping_threshold": store["free_shipping_threshold"],
-            "owner_telegram_chat_id": store["owner_telegram_chat_id"],
-            "plan_type": store["plan_type"],
-            "max_orders_limit": store["max_orders_limit"]
-        },
+        "store": safe_store,
         "stats": {
             "total_revenue": total_revenue,
-            "total_discount_given": total_discount_given,
-            "total_shipping_collected": total_shipping_collected,
-            "paid_orders": paid_orders_count,
-            "pending_orders": pending_orders_count,
-            "preparing_orders": preparing_orders_count,
-            "shipped_orders": shipped_orders_count,
-            "total_products": len(products),
-            "low_stock_products": low_stock_count
+            "paid_orders_count": len(paid_orders),
+            "pending_orders_count": len(pending_orders),
+            "products_count": len(products),
+            "low_stock_count": low_stock_count,
+            "unshipped_paid_count": unshipped_paid_count
         },
         "products": products,
-        "orders": enriched_orders,
+        "orders": orders,
         "discounts": discounts,
-        "chat_threads": chat_threads
+        "chat_threads": chat_threads,
+        "analytics": analytics
     }
 
 
 def get_admin_html():
-    return """<!DOCTYPE html>
+    return r"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
     <meta charset="UTF-8">
@@ -115,97 +63,65 @@ def get_admin_html():
     <title>پنل مدیریت فروشگاه | Chat2Cart</title>
     <style>
         * { box-sizing: border-box; font-family: Tahoma, "Segoe UI", sans-serif; }
-        body { margin: 0; background-color: #f1f5f9; color: #1e293b; }
+        body { margin: 0; background: #f1f5f9; color: #0f172a; }
+
         .topbar {
             background: linear-gradient(135deg, #0f172a, #1e293b);
             color: #ffffff;
-            padding: 16px 28px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-        }
-        .topbar h1 { margin: 0; font-size: 19px; }
-        .topbar-actions { display: flex; gap: 10px; align-items: center; }
-        .topbar a, .topbar button {
-            color: #f8fafc;
-            text-decoration: none;
-            background: rgba(255,255,255,0.12);
-            padding: 8px 14px;
-            border-radius: 8px;
-            font-size: 13px;
-            border: none;
-            cursor: pointer;
-        }
-        .container { max-width: 1320px; margin: 24px auto; padding: 0 20px 50px; }
-
-        .auth-wrapper {
-            max-width: 460px;
-            margin: 50px auto;
-            background: #ffffff;
-            padding: 28px;
-            border-radius: 14px;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.06);
-        }
-        .auth-tabs { display: flex; gap: 8px; margin-bottom: 20px; }
-        .auth-tab {
-            flex: 1;
-            padding: 10px;
-            border: 1px solid #cbd5e1;
-            background: #f8fafc;
-            border-radius: 8px;
-            cursor: pointer;
-            font-weight: bold;
-            color: #475569;
-        }
-        .auth-tab.active { background: #2563eb; color: #ffffff; border-color: #2563eb; }
-
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-            gap: 14px;
-            margin-bottom: 24px;
-        }
-        .stat-card {
-            background: #ffffff;
-            border-radius: 12px;
-            padding: 16px 18px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.04);
-            border-right: 4px solid #3b82f6;
-        }
-        .stat-card.green { border-right-color: #10b981; }
-        .stat-card.orange { border-right-color: #f59e0b; }
-        .stat-card.purple { border-right-color: #8b5cf6; }
-        .stat-title { font-size: 12px; color: #64748b; margin-bottom: 6px; }
-        .stat-value { font-size: 20px; font-weight: bold; color: #0f172a; }
-
-        .card {
-            background: #ffffff;
-            border-radius: 12px;
-            padding: 20px;
-            box-shadow: 0 2px 10px rgba(0,0,0,0.04);
-            margin-bottom: 24px;
-        }
-        .card-header {
+            padding: 15px 26px;
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 10px;
-            margin-bottom: 16px;
-            border-bottom: 1px solid #e2e8f0;
-            padding-bottom: 12px;
+            position: sticky;
+            top: 0;
+            z-index: 40;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.08);
         }
-        .card-header h2 { margin: 0; font-size: 16px; color: #0f172a; }
+        .topbar h1 { margin: 0; font-size: 17.5px; }
+        .top-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .top-btn {
+            background: rgba(255,255,255,0.12);
+            color: #ffffff;
+            border: 1px solid rgba(255,255,255,0.2);
+            padding: 7px 13px;
+            border-radius: 8px;
+            text-decoration: none;
+            font-size: 12.5px;
+            cursor: pointer;
+        }
+        .top-btn:hover { background: rgba(255,255,255,0.22); }
+        .top-btn.danger { background: rgba(239,68,68,0.25); border-color: rgba(239,68,68,0.45); }
 
-        .form-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-            gap: 12px;
+        .container { max-width: 1320px; margin: 22px auto; padding: 0 18px 60px; }
+        .hidden { display: none !important; }
+
+        /* Auth Box */
+        .auth-wrapper {
+            max-width: 460px;
+            margin: 56px auto;
+            background: #ffffff;
+            border-radius: 14px;
+            padding: 26px;
+            box-shadow: 0 12px 28px rgba(0,0,0,0.07);
         }
-        .form-group { display: flex; flex-direction: column; margin-bottom: 10px; }
-        .form-group label { font-size: 12px; color: #475569; margin-bottom: 5px; font-weight: bold; }
+        .auth-tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+        .auth-tab {
+            flex: 1;
+            padding: 10px;
+            border: 1px solid #cbd5e1;
+            background: #f8fafc;
+            border-radius: 9px;
+            cursor: pointer;
+            font-weight: bold;
+            font-size: 13px;
+            color: #475569;
+        }
+        .auth-tab.active { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+
+        .form-group { display: flex; flex-direction: column; margin-bottom: 12px; }
+        .form-group label { font-size: 12px; font-weight: bold; color: #475569; margin-bottom: 5px; }
         input, select, textarea {
             padding: 9px 11px;
             border: 1px solid #cbd5e1;
@@ -213,361 +129,770 @@ def get_admin_html():
             font-size: 13px;
             background: #ffffff;
         }
+        textarea { min-height: 75px; resize: vertical; }
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 12px;
+        }
+
         .btn {
             background: #2563eb;
             color: #ffffff;
             border: none;
-            padding: 10px 16px;
+            padding: 9px 15px;
             border-radius: 8px;
-            cursor: pointer;
             font-size: 13px;
             font-weight: bold;
+            cursor: pointer;
         }
         .btn:hover { background: #1d4ed8; }
         .btn-green { background: #059669; }
         .btn-green:hover { background: #047857; }
         .btn-red { background: #dc2626; }
         .btn-red:hover { background: #b91c1c; }
-        .btn-outline { background: #f8fafc; color: #334155; border: 1px solid #cbd5e1; }
-        .btn-outline:hover { background: #e2e8f0; }
+        .btn-outline {
+            background: #ffffff;
+            color: #334155;
+            border: 1px solid #cbd5e1;
+        }
+        .btn-outline:hover { background: #f8fafc; }
+        .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 7px; }
 
-        table { width: 100%; border-collapse: collapse; font-size: 13px; }
-        th, td { text-align: right; padding: 11px 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
-        th { background: #f8fafc; color: #475569; font-weight: bold; }
-        .sub-info { display: block; font-size: 11.5px; color: #64748b; margin-top: 3px; line-height: 1.6; }
+        /* Navigation Tabs */
+        .nav-tabs {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+            background: #ffffff;
+            padding: 8px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+        }
+        .nav-tab {
+            padding: 9px 15px;
+            border: none;
+            background: transparent;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: bold;
+            color: #475569;
+        }
+        .nav-tab.active { background: #0f172a; color: #ffffff; }
+        .tab-badge {
+            background: #ef4444;
+            color: #ffffff;
+            border-radius: 999px;
+            padding: 1px 6px;
+            font-size: 11px;
+            margin-right: 4px;
+        }
+
+        /* KPI Stats */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 14px;
+            margin-bottom: 18px;
+        }
+        .stat-card {
+            background: #ffffff;
+            border-radius: 12px;
+            padding: 16px 18px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+            border-right: 4px solid #2563eb;
+        }
+        .stat-card.green { border-right-color: #10b981; }
+        .stat-card.amber { border-right-color: #f59e0b; }
+        .stat-card.purple { border-right-color: #8b5cf6; }
+        .stat-card.slate { border-right-color: #475569; }
+        .stat-title { font-size: 12px; color: #64748b; margin-bottom: 6px; }
+        .stat-value { font-size: 20px; font-weight: bold; color: #0f172a; }
+        .stat-trend { font-size: 11.5px; margin-top: 6px; font-weight: bold; }
+        .trend-up { color: #059669; }
+        .trend-down { color: #dc2626; }
+        .trend-flat { color: #64748b; }
+
+        /* Cards & Toolbar */
+        .card {
+            background: #ffffff;
+            border-radius: 12px;
+            padding: 18px 20px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+            margin-bottom: 18px;
+        }
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            border-bottom: 1px solid #e2e8f0;
+            padding-bottom: 12px;
+            margin-bottom: 14px;
+        }
+        .card-header h2 { margin: 0; font-size: 15.5px; color: #0f172a; }
+        .toolbar-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
+        .pill-btn {
+            background: #f1f5f9;
+            color: #334155;
+            border: 1px solid #e2e8f0;
+            padding: 6px 11px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .pill-btn.active { background: #2563eb; color: #ffffff; border-color: #2563eb; }
+
+        /* Analytics Layout */
+        .analytics-split {
+            display: grid;
+            grid-template-columns: 1.55fr 1fr;
+            gap: 18px;
+            align-items: start;
+        }
+        @media (max-width: 980px) {
+            .analytics-split { grid-template-columns: 1fr; }
+        }
+
+        .chart-stage {
+            position: relative;
+            width: 100%;
+            min-height: 270px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 10px 6px 4px;
+            overflow-x: auto;
+        }
+        .chart-tooltip {
+            position: absolute;
+            pointer-events: none;
+            background: #0f172a;
+            color: #f8fafc;
+            padding: 8px 11px;
+            border-radius: 8px;
+            font-size: 11.5px;
+            line-height: 1.65;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.2);
+            z-index: 25;
+            min-width: 155px;
+            display: none;
+            direction: rtl;
+            text-align: right;
+        }
+        .chart-empty {
+            height: 240px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #64748b;
+            font-size: 13px;
+            text-align: center;
+            padding: 20px;
+        }
+
+        /* Progress Bars */
+        .progress-item { margin-bottom: 13px; }
+        .progress-label-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12.5px;
+            margin-bottom: 5px;
+            gap: 8px;
+        }
+        .progress-track {
+            width: 100%;
+            height: 10px;
+            background: #e2e8f0;
+            border-radius: 999px;
+            overflow: hidden;
+        }
+        .progress-fill {
+            height: 100%;
+            border-radius: 999px;
+            background: linear-gradient(90deg, #2563eb, #10b981);
+            transition: width 0.35s ease;
+        }
+        .progress-fill.blue { background: #2563eb; }
+        .progress-fill.green { background: #10b981; }
+        .progress-fill.amber { background: #f59e0b; }
+
+        /* Tables */
+        table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+        th, td { text-align: right; padding: 10px 9px; border-bottom: 1px solid #e2e8f0; vertical-align: middle; }
+        th { background: #f8fafc; color: #475569; font-weight: bold; white-space: nowrap; }
+        .sub-info { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
 
         .badge {
             display: inline-block;
-            padding: 3px 9px;
+            padding: 3px 8px;
             border-radius: 999px;
             font-size: 11px;
             font-weight: bold;
         }
-        .badge-paid { background: #dcfce7; color: #166534; }
-        .badge-pending { background: #fef3c7; color: #92400e; }
-        .badge-preparing { background: #e0e7ff; color: #3730a3; }
-        .badge-shipped { background: #dbeafe; color: #1e40af; }
-        .badge-delivered { background: #d1fae5; color: #065f46; }
+        .badge-green { background: #dcfce7; color: #166534; }
+        .badge-amber { background: #fef3c7; color: #92400e; }
+        .badge-blue { background: #dbeafe; color: #1e40af; }
+        .badge-red { background: #fee2e2; color: #991b1b; }
+        .badge-slate { background: #e2e8f0; color: #334155; }
 
-        .chat-layout { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
+        .rank-circle {
+            display: inline-flex;
+            width: 24px;
+            height: 24px;
+            border-radius: 999px;
+            align-items: center;
+            justify-content: center;
+            font-size: 11.5px;
+            font-weight: bold;
+            background: #e2e8f0;
+            color: #0f172a;
+        }
+        .rank-1 { background: #fef08a; color: #854d0e; }
+        .rank-2 { background: #e2e8f0; color: #334155; }
+        .rank-3 { background: #fed7aa; color: #9a3412; }
+
+        /* Chat Viewer */
+        .chat-layout { display: grid; grid-template-columns: 310px 1fr; gap: 14px; min-height: 460px; }
         @media (max-width: 820px) { .chat-layout { grid-template-columns: 1fr; } }
-        .thread-list { border: 1px solid #e2e8f0; border-radius: 10px; max-height: 360px; overflow-y: auto; }
-        .thread-item { padding: 11px 12px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
+        .thread-list {
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            overflow-y: auto;
+            max-height: 500px;
+            background: #f8fafc;
+        }
+        .thread-item {
+            padding: 11px 12px;
+            border-bottom: 1px solid #e2e8f0;
+            cursor: pointer;
+        }
         .thread-item:hover, .thread-item.active { background: #eff6ff; }
-        .chat-viewer {
+        .chat-view {
             border: 1px solid #e2e8f0;
             border-radius: 10px;
             padding: 14px;
             background: #f8fafc;
-            max-height: 360px;
-            overflow-y: auto;
             display: flex;
             flex-direction: column;
-            gap: 8px;
+            gap: 9px;
+            max-height: 500px;
+            overflow-y: auto;
         }
-        .msg-bubble { max-width: 82%; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; }
-        .msg-user { align-self: flex-start; background: #ffffff; border: 1px solid #cbd5e1; }
-        .msg-bot { align-self: flex-end; background: #dbeafe; color: #1e3a8a; }
-
-        .hidden { display: none !important; }
+        .msg-bubble {
+            max-width: 82%;
+            padding: 9px 12px;
+            border-radius: 10px;
+            font-size: 12.5px;
+            line-height: 1.6;
+            white-space: pre-wrap;
+        }
+        .msg-user { align-self: flex-end; background: #2563eb; color: #ffffff; }
+        .msg-assistant { align-self: flex-start; background: #ffffff; border: 1px solid #e2e8f0; color: #0f172a; }
+        .prod-thumb { width: 42px; height: 42px; border-radius: 7px; object-fit: cover; border: 1px solid #e2e8f0; }
     </style>
 </head>
 <body>
 
 <div class="topbar">
-    <h1 id="topStoreTitle">پنل مدیریت فروشنده | Chat2Cart</h1>
-    <div class="topbar-actions" id="topActions" style="display:none;">
-        <a id="storeFrontLink" href="/" target="_blank">مشاهده فروشگاه من</a>
-        <button onclick="logoutSeller()">خروج از حساب</button>
+    <h1 id="topbarStoreTitle">پنل مدیریت فروشگاه | Chat2Cart</h1>
+    <div class="top-actions hidden" id="topbarActions">
+        <a id="storefrontLink" href="/" target="_blank" class="top-btn">مشاهده فروشگاه ↗</a>
+        <a href="/superadmin" class="top-btn">پنل سوپرادمین</a>
+        <button class="top-btn danger" onclick="logoutSeller()">خروج</button>
     </div>
 </div>
 
+<!-- Authentication Section -->
 <div id="authSection" class="auth-wrapper">
     <div class="auth-tabs">
-        <button id="tabLoginBtn" class="auth-tab active" onclick="switchAuthTab('login')">ورود فروشنده</button>
-        <button id="tabRegBtn" class="auth-tab" onclick="switchAuthTab('register')">ساخت فروشگاه جدید</button>
+        <button class="auth-tab active" id="loginTabBtn" onclick="switchAuthTab('login')">ورود فروشنده</button>
+        <button class="auth-tab" id="registerTabBtn" onclick="switchAuthTab('register')">ساخت فروشگاه جدید</button>
     </div>
 
-    <div id="loginBox">
+    <div id="loginFormBox">
         <div class="form-group">
-            <label>ایمیل مدیریت</label>
+            <label>ایمیل فروشگاه</label>
             <input type="email" id="loginEmail" placeholder="admin@chat2cart.ir">
         </div>
         <div class="form-group">
             <label>رمز عبور</label>
-            <input type="password" id="loginPassword" placeholder="رمز عبور">
+            <input type="password" id="loginPassword" placeholder="رمز عبور" onkeydown="if(event.key==='Enter') submitLogin()">
         </div>
-        <button class="btn" style="width:100%;margin-top:8px;" onclick="submitLogin()">ورود به داشبورد</button>
+        <button class="btn" style="width:100%;" onclick="submitLogin()">ورود به داشبورد</button>
     </div>
 
-    <div id="registerBox" class="hidden">
+    <div id="registerFormBox" class="hidden">
         <div class="form-group">
             <label>نام فروشگاه</label>
-            <input type="text" id="regStoreName" placeholder="مثلاً: بوتیک آراد">
+            <input type="text" id="regStoreName" placeholder="مثلاً: بوتیک ماهور">
         </div>
         <div class="form-group">
-            <label>نامک انگلیسی لینک فروشگاه (Slug)</label>
-            <input type="text" id="regSlug" placeholder="مثلاً: arad-shop">
+            <label>نامک انگلیسی لینک فروشگاه (slug)</label>
+            <input type="text" id="regSlug" placeholder="مثلاً: mahoor-shop">
         </div>
         <div class="form-group">
-            <label>نام مدیر فروشگاه</label>
+            <label>نام مالک / فروشنده</label>
             <input type="text" id="regOwnerName" placeholder="نام و نام خانوادگی">
         </div>
         <div class="form-group">
-            <label>ایمیل</label>
-            <input type="email" id="regEmail" placeholder="seller@example.com">
+            <label>ایمیل ورود</label>
+            <input type="email" id="regEmail" placeholder="shop@example.com">
         </div>
         <div class="form-group">
             <label>رمز عبور (حداقل ۶ کاراکتر)</label>
-            <input type="password" id="regPassword" placeholder="******">
+            <input type="password" id="regPassword" placeholder="رمز عبور دلخواه">
         </div>
-        <button class="btn btn-green" style="width:100%;margin-top:8px;" onclick="submitRegister()">ثبت‌نام و افتتاح فروشگاه</button>
+        <button class="btn btn-green" style="width:100%;" onclick="submitRegister()">ثبت‌نام و ایجاد فروشگاه</button>
     </div>
-    <p id="authError" style="color:#dc2626;font-size:12.5px;margin-top:12px;text-align:center;"></p>
+
+    <p id="authError" style="color:#dc2626;font-size:12.5px;text-align:center;margin-top:12px;"></p>
 </div>
 
+<!-- Dashboard Section -->
 <div id="dashboardSection" class="container hidden">
-    <div class="stats-grid">
-        <div class="stat-card green">
-            <div class="stat-title">فروش کل تاییدشده</div>
-            <div class="stat-value" id="statRevenue">0 تومان</div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-title">سفارش‌های پرداخت‌شده</div>
-            <div class="stat-value" id="statPaidOrders">0</div>
-        </div>
-        <div class="stat-card orange">
-            <div class="stat-title">آماده ارسال / ارسال‌شده</div>
-            <div class="stat-value" id="statFulfillment">0 / 0</div>
-        </div>
-        <div class="stat-card purple">
-            <div class="stat-title">تعداد محصولات (کم‌موجودی)</div>
-            <div class="stat-value" id="statProducts">0</div>
-        </div>
+
+    <div class="nav-tabs">
+        <button class="nav-tab active" data-tab="analytics" onclick="switchTab('analytics', this)">تحلیل و گزارش فروش</button>
+        <button class="nav-tab" data-tab="orders" onclick="switchTab('orders', this)">
+            سفارش‌ها و ارسال
+            <span class="tab-badge hidden" id="unshippedBadge">0</span>
+        </button>
+        <button class="nav-tab" data-tab="products" onclick="switchTab('products', this)">
+            مدیریت محصولات
+            <span class="tab-badge hidden" id="lowStockBadge">0</span>
+        </button>
+        <button class="nav-tab" data-tab="discounts" onclick="switchTab('discounts', this)">کدهای تخفیف</button>
+        <button class="nav-tab" data-tab="chats" onclick="switchTab('chats', this)">گفتگوهای مشتریان</button>
+        <button class="nav-tab" data-tab="settings" onclick="switchTab('settings', this)">تنظیمات و اتصال</button>
     </div>
 
-    <!-- Orders Management -->
-    <div class="card">
-        <div class="card-header">
-            <h2>مدیریت سفارش‌ها (تک‌محصولی و سبد خرید چندمحصولی)</h2>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <input type="text" id="orderSearchInput" placeholder="جستجوی نام گیرنده، موبایل، کد سفارش یا کالا..." oninput="renderOrdersTable()" style="min-width:250px;">
-                <select id="orderStatusFilter" onchange="renderOrdersTable()">
-                    <option value="all">همه وضعیت‌ها</option>
-                    <option value="paid">فقط پرداخت‌شده</option>
-                    <option value="pending">در انتظار پرداخت</option>
-                    <option value="preparing">در حال آماده‌سازی</option>
-                    <option value="shipped">ارسال‌شده</option>
-                </select>
-                <button class="btn btn-outline" onclick="exportOrdersCsv()">خروجی اکسل (CSV)</button>
-            </div>
-        </div>
-        <div style="overflow-x:auto;">
-            <table>
-                <thead>
-                    <tr>
-                        <th>سفارش</th>
-                        <th>اقلام سفارش (سبد خرید)</th>
-                        <th>گیرنده</th>
-                        <th>آدرس و کد پستی</th>
-                        <th>مبلغ کل</th>
-                        <th>وضعیت مالی</th>
-                        <th>ارسال و کد رهگیری</th>
-                    </tr>
-                </thead>
-                <tbody id="ordersTableBody"></tbody>
-            </table>
-        </div>
-    </div>
-
-    <!-- Products Management -->
-    <div class="card">
-        <div class="card-header">
-            <h2>مدیریت محصولات و موجودی انبار</h2>
-        </div>
-        <div class="form-grid" style="background:#f8fafc;padding:14px;border-radius:10px;margin-bottom:16px;">
-            <div class="form-group">
-                <label>نام محصول</label>
-                <input type="text" id="prodName" placeholder="مثلاً: کفش رانینگ مشکی">
-            </div>
-            <div class="form-group">
-                <label>قیمت (تومان)</label>
-                <input type="number" id="prodPrice" placeholder="850000">
-            </div>
-            <div class="form-group">
-                <label>موجودی انبار</label>
-                <input type="number" id="prodStock" placeholder="10">
-            </div>
-            <div class="form-group">
-                <label>رنگ‌ها (با ویرگول جدا کنید)</label>
-                <input type="text" id="prodColors" placeholder="مشکی, سفید, سرمه‌ای">
-            </div>
-            <div class="form-group">
-                <label>سایزها (با ویرگول جدا کنید)</label>
-                <input type="text" id="prodSizes" placeholder="41, 42, 43, 44">
-            </div>
-            <div class="form-group">
-                <label>توضیحات کوتاه</label>
-                <input type="text" id="prodDesc" placeholder="زیره طبی سبک و مقاوم">
-            </div>
-            <div class="form-group">
-                <label>تصویر محصول (اختیاری)</label>
-                <input type="file" id="prodImageFile" accept="image/*">
-            </div>
-            <div class="form-group" style="justify-content:flex-end;">
-                <button class="btn btn-green" onclick="addNewProduct()">افزودن محصول جدید</button>
+    <!-- TAB 1: ANALYTICS & SALES REPORT -->
+    <div id="tab_analytics">
+        <div class="card" style="padding:14px 18px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+                <div>
+                    <strong style="font-size:15px;">گزارش تحلیلی فروش فروشگاه</strong>
+                    <span class="sub-info" id="analyticsDateRange">در حال محاسبه بازه زمانی...</span>
+                </div>
+                <div class="toolbar-row">
+                    <button class="pill-btn" data-days="7" onclick="loadAnalytics(7)">۷ روز گذشته</button>
+                    <button class="pill-btn active" data-days="14" onclick="loadAnalytics(14)">۱۴ روز گذشته</button>
+                    <button class="pill-btn" data-days="30" onclick="loadAnalytics(30)">۳۰ روز گذشته</button>
+                    <button class="pill-btn" data-days="90" onclick="loadAnalytics(90)">۹۰ روز گذشته</button>
+                    <button class="btn btn-outline btn-sm" onclick="exportDailyCsv()">خروجی CSV روزانه</button>
+                    <button class="btn btn-outline btn-sm" onclick="exportTopProductsCsv()">خروجی CSV کالاها</button>
+                </div>
             </div>
         </div>
 
-        <div style="overflow-x:auto;">
-            <table>
-                <thead>
-                    <tr>
-                        <th>کد</th>
-                        <th>تصویر</th>
-                        <th>نام محصول</th>
-                        <th>قیمت (تومان)</th>
-                        <th>رنگ‌ها و سایزها</th>
-                        <th>موجودی فعلی</th>
-                        <th>عملیات</th>
-                    </tr>
-                </thead>
-                <tbody id="productsTableBody"></tbody>
-            </table>
+        <div class="stats-grid">
+            <div class="stat-card green">
+                <div class="stat-title">درآمد نهایی دوره انتخابی</div>
+                <div class="stat-value" id="anRevenue">0 تومان</div>
+                <div class="stat-trend trend-flat" id="anRevenueTrend">بدون تغییر نسبت به دوره قبل</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">سفارش‌های پرداخت‌شده</div>
+                <div class="stat-value" id="anPaidOrders">0 سفارش</div>
+                <div class="stat-trend trend-flat" id="anOrdersTrend">بدون تغییر نسبت به دوره قبل</div>
+            </div>
+            <div class="stat-card purple">
+                <div class="stat-title">میانگین ارزش هر سفارش (AOV)</div>
+                <div class="stat-value" id="anAov">0 تومان</div>
+                <div class="stat-trend trend-flat" id="anUnitsSold">کل اقلام فروخته‌شده: 0 عدد</div>
+            </div>
+            <div class="stat-card amber">
+                <div class="stat-title">نرخ تبدیل سفارش به پرداخت</div>
+                <div class="stat-value" id="anConversion">0%</div>
+                <div class="stat-trend trend-flat" id="anPendingCount">در انتظار پرداخت: 0 سفارش</div>
+            </div>
+            <div class="stat-card slate">
+                <div class="stat-title">بهترین روز فروش دوره</div>
+                <div class="stat-value" id="anBestDayDate" style="font-size:17px;">-</div>
+                <div class="stat-trend trend-flat" id="anBestDayRev">هنوز فروش موفقی ثبت نشده</div>
+            </div>
         </div>
-    </div>
 
-    <!-- Discount Codes -->
-    <div class="card">
-        <div class="card-header">
-            <h2>کدهای تخفیف فروشگاه</h2>
-        </div>
-        <div class="form-grid" style="margin-bottom:14px;">
-            <div class="form-group">
-                <label>کد تخفیف (انگلیسی)</label>
-                <input type="text" id="discCode" placeholder="OFF20">
+        <div class="analytics-split">
+            <div class="card">
+                <div class="card-header">
+                    <h2>نمودار روند فروش روزانه</h2>
+                    <div class="toolbar-row">
+                        <button class="pill-btn active" id="metricRevenueBtn" onclick="setChartMetric('revenue')">مبلغ (تومان)</button>
+                        <button class="pill-btn" id="metricOrdersBtn" onclick="setChartMetric('orders_count')">تعداد سفارش</button>
+                        <span style="color:#cbd5e1;">|</span>
+                        <button class="pill-btn active" id="modeBarBtn" onclick="setChartMode('bar')">میله‌ای</button>
+                        <button class="pill-btn" id="modeLineBtn" onclick="setChartMode('line')">خطی</button>
+                    </div>
+                </div>
+                <div class="chart-stage" id="chartStage" dir="ltr">
+                    <div class="chart-tooltip" id="chartTooltip"></div>
+                    <div id="dailyChartWrap"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px;font-size:12px;color:#64748b;">
+                    <span id="anShippingNote">جمع هزینه ارسال دریافتی: 0 تومان</span>
+                    <span id="anDiscountNote">جمع تخفیف اعمال‌شده: 0 تومان</span>
+                </div>
             </div>
-            <div class="form-group">
-                <label>نوع تخفیف</label>
-                <select id="discType">
-                    <option value="percent">درصدی (%)</option>
-                    <option value="fixed">مبلغ ثابت (تومان)</option>
-                </select>
-            </div>
-            <div class="form-group">
-                <label>مقدار تخفیف</label>
-                <input type="number" id="discValue" placeholder="20">
-            </div>
-            <div class="form-group">
-                <label>سقف تعداد استفاده (0 = نامحدود)</label>
-                <input type="number" id="discMaxUses" value="0">
-            </div>
-            <div class="form-group" style="justify-content:flex-end;">
-                <button class="btn" onclick="createDiscount()">ساخت کد تخفیف</button>
-            </div>
-        </div>
-        <table>
-            <thead>
-                <tr>
-                    <th>کد</th>
-                    <th>نوع و مقدار</th>
-                    <th>تعداد استفاده</th>
-                    <th>وضعیت</th>
-                    <th>عملیات</th>
-                </tr>
-            </thead>
-            <tbody id="discountsTableBody"></tbody>
-        </table>
-    </div>
 
-    <!-- Customer Chat Logs -->
-    <div class="card">
-        <div class="card-header">
-            <h2>تاریخچه گفت‌وگوهای مشتریان با هوش مصنوعی</h2>
+            <div>
+                <div class="card">
+                    <div class="card-header">
+                        <h2>سهم کانال‌های فروش</h2>
+                    </div>
+                    <div class="progress-item">
+                        <div class="progress-label-row">
+                            <strong>ربات تلگرام</strong>
+                            <span id="chTgStats">0 تومان (0%)</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill blue" id="chTgBar" style="width:0%;"></div>
+                        </div>
+                        <span class="sub-info" id="chTgOrders">0 سفارش موفق</span>
+                    </div>
+                    <div class="progress-item" style="margin-bottom:4px;">
+                        <div class="progress-label-row">
+                            <strong>فروشگاه وب‌سایت</strong>
+                            <span id="chWebStats">0 تومان (0%)</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill green" id="chWebBar" style="width:0%;"></div>
+                        </div>
+                        <span class="sub-info" id="chWebOrders">0 سفارش موفق</span>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <h2>وضعیت ارسال سفارش‌های دوره</h2>
+                    </div>
+                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center;">
+                        <div style="background:#eef2ff;padding:12px 6px;border-radius:9px;">
+                            <div style="font-size:18px;font-weight:bold;color:#3730a3;" id="fulfPreparing">0</div>
+                            <div style="font-size:11.5px;color:#475569;margin-top:3px;">آماده‌سازی</div>
+                        </div>
+                        <div style="background:#dbeafe;padding:12px 6px;border-radius:9px;">
+                            <div style="font-size:18px;font-weight:bold;color:#1e40af;" id="fulfShipped">0</div>
+                            <div style="font-size:11.5px;color:#475569;margin-top:3px;">ارسال‌شده</div>
+                        </div>
+                        <div style="background:#dcfce7;padding:12px 6px;border-radius:9px;">
+                            <div style="font-size:18px;font-weight:bold;color:#166534;" id="fulfDelivered">0</div>
+                            <div style="font-size:11.5px;color:#475569;margin-top:3px;">تحویل‌شده</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
-        <div class="chat-layout">
-            <div class="thread-list" id="chatThreadsList"></div>
-            <div class="chat-viewer" id="chatMessagesViewer">
-                <div style="color:#64748b;font-size:13px;text-align:center;margin-top:40px;">یک مشتری را از لیست سمت راست انتخاب کنید.</div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>پرفروش‌ترین کالاها در بازه انتخابی</h2>
+                <span class="sub-info" style="margin:0;">مرتب‌شده بر اساس بیشترین مبلغ فروش کالا (تومان)</span>
+            </div>
+            <div id="topProductsBars" style="margin-bottom:16px;"></div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>رتبه</th>
+                            <th>نام محصول</th>
+                            <th>تعداد فروش</th>
+                            <th>تعداد سفارش</th>
+                            <th>فروش کالا</th>
+                            <th>سهم از فروش</th>
+                            <th>موجودی فعلی</th>
+                        </tr>
+                    </thead>
+                    <tbody id="topProductsTableBody"></tbody>
+                </table>
             </div>
         </div>
     </div>
 
-    <!-- Store Settings -->
-    <div class="card">
-        <div class="card-header">
-            <h2>تنظیمات درگاه زرین‌پال، ربات تلگرام و ارسال پستی</h2>
-            <div style="display:flex;gap:8px;">
-                <button class="btn btn-outline" onclick="sendTestTelegramAlert()">ارسال پیام تست اعلان تلگرام</button>
-                <button class="btn btn-outline" onclick="triggerAbandonedReminders()">ارسال یادآور سبد رهاشده</button>
+    <!-- TAB 2: ORDERS & FULFILLMENT -->
+    <div id="tab_orders" class="hidden">
+        <div class="stats-grid">
+            <div class="stat-card green">
+                <div class="stat-title">کل فروش موفق از ابتدا</div>
+                <div class="stat-value" id="allTimeRevenue">0 تومان</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">کل سفارش‌های پرداخت‌شده</div>
+                <div class="stat-value" id="allTimePaidCount">0</div>
+            </div>
+            <div class="stat-card amber">
+                <div class="stat-title">در انتظار ارسال</div>
+                <div class="stat-value" id="allTimeUnshipped">0</div>
+            </div>
+            <div class="stat-card slate">
+                <div class="stat-title">پرداخت‌نشده / رهاشده</div>
+                <div class="stat-value" id="allTimePending">0</div>
             </div>
         </div>
-        <div class="form-grid">
-            <div class="form-group">
-                <label>نام فروشگاه</label>
-                <input type="text" id="setStoreName">
+
+        <div class="card">
+            <div class="card-header">
+                <h2>لیست سفارش‌ها و ثبت کد رهگیری پست</h2>
+                <div class="toolbar-row">
+                    <select id="orderStatusFilter" onchange="renderOrdersTable()">
+                        <option value="all">همه سفارش‌ها</option>
+                        <option value="paid">فقط پرداخت‌شده</option>
+                        <option value="pending">فقط در انتظار پرداخت</option>
+                        <option value="preparing">فقط در صف ارسال</option>
+                    </select>
+                    <button class="btn btn-outline btn-sm" onclick="runAbandonedReminders()">ارسال یادآوری سبدهای رهاشده</button>
+                </div>
             </div>
-            <div class="form-group">
-                <label>توکن ربات تلگرام (BotFather)</label>
-                <input type="text" id="setTgToken" placeholder="123456:ABC-DEF...">
-            </div>
-            <div class="form-group">
-                <label>شناسه عددی چت تلگرام مدیر (برای اعلان فوری سفارش)</label>
-                <input type="text" id="setOwnerChatId" placeholder="دستور /myid را در ربات بزنید">
-            </div>
-            <div class="form-group">
-                <label>مرچنت کد زرین‌پال (۳۶ کاراکتری)</label>
-                <input type="text" id="setMerchantId" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
-            </div>
-            <div class="form-group">
-                <label>حالت درگاه زرین‌پال</label>
-                <select id="setSandbox">
-                    <option value="true">تست (Sandbox)</option>
-                    <option value="false">عملیاتی واقعی (Production)</option>
-                </select>
-            </div>
-            <div class="form-group">
-                <label>هزینه ارسال پستی (تومان)</label>
-                <input type="number" id="setShippingFee" value="0">
-            </div>
-            <div class="form-group">
-                <label>سقف خرید برای ارسال رایگان (تومان - 0 = غیرفعال)</label>
-                <input type="number" id="setFreeThreshold" value="0">
-            </div>
-            <div class="form-group">
-                <label>زمان یادآوری سبد رهاشده (دقیقه)</label>
-                <input type="number" id="setAbandonedMins" value="30">
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>سفارش</th>
+                            <th>اقلام سبد خرید</th>
+                            <th>گیرنده و آدرس</th>
+                            <th>مبلغ کل</th>
+                            <th>پرداخت</th>
+                            <th>وضعیت و کد رهگیری پست</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ordersTableBody"></tbody>
+                </table>
             </div>
         </div>
-        <div class="form-group">
-            <label>پیام خوش‌آمدگویی سفارشی ربات (اختیاری - از {name} و {store} می‌توانید استفاده کنید)</label>
-            <textarea id="setWelcomeMsg" rows="2"></textarea>
+    </div>
+
+    <!-- TAB 3: PRODUCTS -->
+    <div id="tab_products" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>افزودن محصول جدید</h2>
+            </div>
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>نام محصول</label>
+                    <input type="text" id="prodName" placeholder="مثلاً: هودی دورس ضخیم">
+                </div>
+                <div class="form-group">
+                    <label>قیمت (تومان)</label>
+                    <input type="number" id="prodPrice" placeholder="850000">
+                </div>
+                <div class="form-group">
+                    <label>موجودی انبار</label>
+                    <input type="number" id="prodStock" placeholder="15">
+                </div>
+                <div class="form-group">
+                    <label>رنگ‌ها (با کاما جدا کنید)</label>
+                    <input type="text" id="prodColors" placeholder="مشکی, طوسی, کرم">
+                </div>
+                <div class="form-group">
+                    <label>سایزها (با کاما جدا کنید)</label>
+                    <input type="text" id="prodSizes" placeholder="M, L, XL">
+                </div>
+                <div class="form-group">
+                    <label>آپلود تصویر محصول</label>
+                    <input type="file" id="prodImageFile" accept="image/*" onchange="uploadProductImage()">
+                    <input type="hidden" id="prodImageUrl">
+                    <span class="sub-info" id="prodImageStatus"></span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>توضیحات کوتاه محصول</label>
+                <textarea id="prodDesc" placeholder="جنس، راهنمای سایز یا نکات نگهداری..."></textarea>
+            </div>
+            <button class="btn btn-green" onclick="submitNewProduct()">ثبت محصول در فروشگاه</button>
         </div>
-        <button class="btn btn-green" onclick="saveStoreSettings()">ذخیره تنظیمات فروشگاه</button>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>لیست محصولات و مدیریت موجودی</h2>
+            </div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>تصویر</th>
+                            <th>نام و ویژگی‌ها</th>
+                            <th>قیمت (تومان)</th>
+                            <th>موجودی فعلی</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="productsTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 4: DISCOUNTS -->
+    <div id="tab_discounts" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>ساخت کد تخفیف جدید</h2>
+            </div>
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>کد تخفیف (حروف انگلیسی)</label>
+                    <input type="text" id="discCode" placeholder="مثلاً: YALDA20">
+                </div>
+                <div class="form-group">
+                    <label>نوع تخفیف</label>
+                    <select id="discType">
+                        <option value="percent">درصدی (%)</option>
+                        <option value="fixed">مبلغ ثابت (تومان)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>مقدار تخفیف</label>
+                    <input type="number" id="discValue" placeholder="20 یا 100000">
+                </div>
+                <div class="form-group">
+                    <label>سقف تعداد استفاده (۰ = نامحدود)</label>
+                    <input type="number" id="discMaxUses" value="0">
+                </div>
+            </div>
+            <button class="btn btn-green" onclick="submitNewDiscount()">ایجاد کد تخفیف</button>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>کدهای تخفیف ثبت‌شده</h2>
+            </div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>کد</th>
+                            <th>مقدار</th>
+                            <th>تعداد استفاده</th>
+                            <th>وضعیت</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="discountsTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 5: CHATS CRM -->
+    <div id="tab_chats" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>تاریخچه گفتگوهای مشتریان با دستیار فروش</h2>
+            </div>
+            <div class="chat-layout">
+                <div class="thread-list" id="chatThreadList"></div>
+                <div class="chat-view" id="chatThreadView">
+                    <div style="text-align:center;color:#64748b;margin-top:80px;font-size:13px;">برای مشاهده جزئیات گفتگو، یکی از مشتریان را از لیست انتخاب کنید.</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 6: SETTINGS -->
+    <div id="tab_settings" class="hidden">
+        <div class="card">
+            <div class="card-header">
+                <h2>تنظیمات فروشگاه، ارسال پستی، درگاه زرین‌پال و تلگرام</h2>
+            </div>
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>نام نمایشی فروشگاه</label>
+                    <input type="text" id="setStoreName">
+                </div>
+                <div class="form-group">
+                    <label>هزینه ارسال پستی (تومان)</label>
+                    <input type="number" id="setShippingFee">
+                </div>
+                <div class="form-group">
+                    <label>سقف ارسال رایگان (۰ = غیرفعال)</label>
+                    <input type="number" id="setFreeThreshold">
+                </div>
+                <div class="form-group">
+                    <label>زمان یادآوری سبد رهاشده (دقیقه)</label>
+                    <input type="number" id="setAbandonedMins" min="5">
+                </div>
+                <div class="form-group">
+                    <label>توکن ربات تلگرام فروشگاه</label>
+                    <input type="text" id="setTgToken" dir="ltr" placeholder="123456:ABC-DEF...">
+                </div>
+                <div class="form-group">
+                    <label>شناسه عددی تلگرام مدیر (Chat ID برای اعلان)</label>
+                    <input type="text" id="setOwnerChatId" dir="ltr" placeholder="123456789">
+                </div>
+                <div class="form-group">
+                    <label>مرچنت‌کد زرین‌پال (۳۶ کاراکتر)</label>
+                    <input type="text" id="setMerchantId" dir="ltr" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+                </div>
+                <div class="form-group">
+                    <label>حالت درگاه پرداخت</label>
+                    <select id="setSandbox">
+                        <option value="true">آزمایشی (Sandbox)</option>
+                        <option value="false">واقعی (Production)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>پیام خوش‌آمدگویی ربات و سایت (قابل استفاده از {store} و {name})</label>
+                <textarea id="setWelcomeMsg" placeholder="سلام {name}! به {store} خوش آمدید..."></textarea>
+            </div>
+            <div class="toolbar-row">
+                <button class="btn btn-green" onclick="saveStoreSettings()">ذخیره تنظیمات فروشگاه</button>
+                <button class="btn btn-outline" onclick="testTelegramAlert()">تست ارسال اعلان به تلگرام مدیر</button>
+            </div>
+        </div>
     </div>
 </div>
 
 <script>
-    let cachedDashboardData = null;
+    let dashboardData = null;
+    let currentAnalytics = null;
+    let chartDays = 14;
+    let chartMetric = "revenue";
+    let chartMode = "bar";
+
+    function esc(val) {
+        if (val === null || val === undefined) return "";
+        return String(val)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    function fmtNum(n) {
+        return Number(n || 0).toLocaleString("en-US");
+    }
+
+    function fmtShortAxis(val, metric) {
+        const n = Number(val || 0);
+        if (metric === "orders_count") return String(Math.round(n));
+        if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + "M";
+        if (n >= 1000) return Math.round(n / 1000) + "K";
+        return String(Math.round(n));
+    }
 
     function switchAuthTab(mode) {
         document.getElementById("authError").innerText = "";
-        if (mode === "login") {
-            document.getElementById("loginBox").classList.remove("hidden");
-            document.getElementById("registerBox").classList.add("hidden");
-            document.getElementById("tabLoginBtn").classList.add("active");
-            document.getElementById("tabRegBtn").classList.remove("active");
-        } else {
-            document.getElementById("loginBox").classList.add("hidden");
-            document.getElementById("registerBox").classList.remove("hidden");
-            document.getElementById("tabLoginBtn").classList.remove("active");
-            document.getElementById("tabRegBtn").classList.add("active");
-        }
+        const isLogin = mode === "login";
+        document.getElementById("loginTabBtn").classList.toggle("active", isLogin);
+        document.getElementById("registerTabBtn").classList.toggle("active", !isLogin);
+        document.getElementById("loginFormBox").classList.toggle("hidden", !isLogin);
+        document.getElementById("registerFormBox").classList.toggle("hidden", isLogin);
     }
 
     async function submitLogin() {
         const email = document.getElementById("loginEmail").value.trim();
         const password = document.getElementById("loginPassword").value;
+        document.getElementById("authError").innerText = "";
+
         const res = await fetch("/api/auth/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -575,10 +900,10 @@ def get_admin_html():
         });
         const data = await res.json();
         if (!res.ok) {
-            document.getElementById("authError").innerText = data.detail || "خطا در ورود";
+            document.getElementById("authError").innerText = data.detail || "ورود ناموفق بود.";
             return;
         }
-        loadDashboard();
+        await loadDashboard();
     }
 
     async function submitRegister() {
@@ -589,6 +914,8 @@ def get_admin_html():
             email: document.getElementById("regEmail").value.trim(),
             password: document.getElementById("regPassword").value
         };
+        document.getElementById("authError").innerText = "";
+
         const res = await fetch("/api/auth/register", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -596,15 +923,30 @@ def get_admin_html():
         });
         const data = await res.json();
         if (!res.ok) {
-            document.getElementById("authError").innerText = data.detail || "خطا در ثبت‌نام";
+            document.getElementById("authError").innerText = data.detail || "ثبت‌نام ناموفق بود.";
             return;
         }
-        loadDashboard();
+        await loadDashboard();
     }
 
     async function logoutSeller() {
         await fetch("/api/auth/logout", { method: "POST" });
-        location.reload();
+        dashboardData = null;
+        currentAnalytics = null;
+        document.getElementById("dashboardSection").classList.add("hidden");
+        document.getElementById("topbarActions").classList.add("hidden");
+        document.getElementById("authSection").classList.remove("hidden");
+    }
+
+    function switchTab(tabId, btnEl) {
+        const allIds = ["analytics", "orders", "products", "discounts", "chats", "settings"];
+        allIds.forEach(function (id) {
+            document.getElementById("tab_" + id).classList.toggle("hidden", id !== tabId);
+        });
+        document.querySelectorAll(".nav-tab").forEach(function (el) {
+            el.classList.remove("active");
+        });
+        if (btnEl) btnEl.classList.add("active");
     }
 
     async function loadDashboard() {
@@ -612,187 +954,509 @@ def get_admin_html():
         if (!res.ok) {
             document.getElementById("authSection").classList.remove("hidden");
             document.getElementById("dashboardSection").classList.add("hidden");
+            document.getElementById("topbarActions").classList.add("hidden");
             return;
         }
-        const data = await res.json();
-        cachedDashboardData = data;
+        dashboardData = await res.json();
+        const st = dashboardData.store;
+        const stats = dashboardData.stats;
 
         document.getElementById("authSection").classList.add("hidden");
         document.getElementById("dashboardSection").classList.remove("hidden");
-        document.getElementById("topActions").style.display = "flex";
+        document.getElementById("topbarActions").classList.remove("hidden");
 
-        const st = data.store;
-        document.getElementById("topStoreTitle").innerText = "پنل مدیریت «" + st.store_name + "»";
-        document.getElementById("storeFrontLink").href = "/store/" + st.slug;
+        document.getElementById("topbarStoreTitle").innerText = "مدیریت فروشگاه: " + st.store_name;
+        document.getElementById("storefrontLink").href = "/store/" + encodeURIComponent(st.slug);
 
-        document.getElementById("statRevenue").innerText = Number(data.stats.total_revenue).toLocaleString() + " تومان";
-        document.getElementById("statPaidOrders").innerText = data.stats.paid_orders + " سفارش";
-        document.getElementById("statFulfillment").innerText = data.stats.preparing_orders + " آماده / " + data.stats.shipped_orders + " ارسالی";
-        document.getElementById("statProducts").innerText = data.stats.total_products + " کالا (" + data.stats.low_stock_products + " کم‌موجودی)";
+        // Badges
+        const unshippedBadge = document.getElementById("unshippedBadge");
+        if (stats.unshipped_paid_count > 0) {
+            unshippedBadge.innerText = stats.unshipped_paid_count;
+            unshippedBadge.classList.remove("hidden");
+        } else {
+            unshippedBadge.classList.add("hidden");
+        }
 
+        const lowStockBadge = document.getElementById("lowStockBadge");
+        if (stats.low_stock_count > 0) {
+            lowStockBadge.innerText = stats.low_stock_count;
+            lowStockBadge.classList.remove("hidden");
+        } else {
+            lowStockBadge.classList.add("hidden");
+        }
+
+        // All-time order KPIs
+        document.getElementById("allTimeRevenue").innerText = fmtNum(stats.total_revenue) + " تومان";
+        document.getElementById("allTimePaidCount").innerText = stats.paid_orders_count + " سفارش";
+        document.getElementById("allTimeUnshipped").innerText = stats.unshipped_paid_count + " سفارش";
+        document.getElementById("allTimePending").innerText = stats.pending_orders_count + " سفارش";
+
+        // Settings form populate
         document.getElementById("setStoreName").value = st.store_name || "";
+        document.getElementById("setShippingFee").value = st.shipping_fee || 0;
+        document.getElementById("setFreeThreshold").value = st.free_shipping_threshold || 0;
+        document.getElementById("setAbandonedMins").value = st.abandoned_cart_minutes || 30;
         document.getElementById("setTgToken").value = st.telegram_bot_token || "";
         document.getElementById("setOwnerChatId").value = st.owner_telegram_chat_id || "";
         document.getElementById("setMerchantId").value = st.zarinpal_merchant_id || "";
         document.getElementById("setSandbox").value = st.zarinpal_sandbox ? "true" : "false";
-        document.getElementById("setShippingFee").value = st.shipping_fee || 0;
-        document.getElementById("setFreeThreshold").value = st.free_shipping_threshold || 0;
-        document.getElementById("setAbandonedMins").value = st.abandoned_cart_minutes || 30;
         document.getElementById("setWelcomeMsg").value = st.welcome_message || "";
 
         renderOrdersTable();
         renderProductsTable();
         renderDiscountsTable();
         renderChatThreads();
+
+        if (chartDays === 14 && dashboardData.analytics) {
+            currentAnalytics = dashboardData.analytics;
+            renderAnalytics();
+        } else {
+            await loadAnalytics(chartDays);
+        }
     }
 
-    function renderOrdersTable() {
-        if (!cachedDashboardData) return;
-        const tbody = document.getElementById("ordersTableBody");
-        tbody.innerHTML = "";
+    /* ================= ANALYTICS ================= */
 
-        const query = (document.getElementById("orderSearchInput").value || "").trim().toLowerCase();
-        const statusFilter = document.getElementById("orderStatusFilter").value;
-
-        const filtered = cachedDashboardData.orders.filter(function (o) {
-            if (statusFilter === "paid" && o.status !== "paid") return false;
-            if (statusFilter === "pending" && o.status === "paid") return false;
-            if (statusFilter === "preparing" && o.fulfillment_status !== "preparing") return false;
-            if (statusFilter === "shipped" && o.fulfillment_status !== "shipped") return false;
-
-            if (query !== "") {
-                const haystack = (
-                    "#" + o.id + " " +
-                    (o.recipient_name || "") + " " +
-                    (o.phone_number || "") + " " +
-                    (o.items_summary || "") + " " +
-                    (o.product_name || "") + " " +
-                    (o.city || "")
-                ).toLowerCase();
-                if (!haystack.includes(query)) return false;
-            }
-            return true;
+    async function loadAnalytics(days) {
+        chartDays = days;
+        document.querySelectorAll("[data-days]").forEach(function (btn) {
+            btn.classList.toggle("active", parseInt(btn.getAttribute("data-days"), 10) === days);
         });
+        const res = await fetch("/api/admin/analytics?days=" + encodeURIComponent(days));
+        if (!res.ok) return;
+        currentAnalytics = await res.json();
+        renderAnalytics();
+    }
 
-        if (filtered.length === 0) {
-            tbody.innerHTML = "<tr><td colspan='7' style='text-align:center;color:#64748b;'>سفارشی مطابق فیلتر یافت نشد.</td></tr>";
+    function setChartMetric(metric) {
+        chartMetric = metric;
+        document.getElementById("metricRevenueBtn").classList.toggle("active", metric === "revenue");
+        document.getElementById("metricOrdersBtn").classList.toggle("active", metric === "orders_count");
+        renderDailyChart();
+    }
+
+    function setChartMode(mode) {
+        chartMode = mode;
+        document.getElementById("modeBarBtn").classList.toggle("active", mode === "bar");
+        document.getElementById("modeLineBtn").classList.toggle("active", mode === "line");
+        renderDailyChart();
+    }
+
+    function renderTrendText(elId, pct, prevLabel) {
+        const el = document.getElementById(elId);
+        el.classList.remove("trend-up", "trend-down", "trend-flat");
+        if (pct > 0) {
+            el.classList.add("trend-up");
+            el.innerText = "▲ +" + pct + "% نسبت به " + prevLabel;
+        } else if (pct < 0) {
+            el.classList.add("trend-down");
+            el.innerText = "▼ " + pct + "% نسبت به " + prevLabel;
+        } else {
+            el.classList.add("trend-flat");
+            el.innerText = "ثابت نسبت به " + prevLabel;
+        }
+    }
+
+    function renderAnalytics() {
+        if (!currentAnalytics) return;
+        const s = currentAnalytics.summary;
+
+        document.getElementById("analyticsDateRange").innerText =
+            "بازه " + currentAnalytics.days + " روزه: از " + currentAnalytics.start_date_jalali + " تا " + currentAnalytics.end_date_jalali;
+
+        document.getElementById("anRevenue").innerText = fmtNum(s.total_revenue) + " تومان";
+        renderTrendText("anRevenueTrend", s.growth_percent, "دوره قبل (" + fmtNum(s.prev_revenue) + " ت)");
+
+        document.getElementById("anPaidOrders").innerText = s.paid_orders_count + " سفارش";
+        renderTrendText("anOrdersTrend", s.orders_growth_percent, "دوره قبل (" + s.prev_orders_count + " سفارش)");
+
+        document.getElementById("anAov").innerText = fmtNum(s.average_order_value) + " تومان";
+        document.getElementById("anUnitsSold").innerText = "کل اقلام فروخته‌شده: " + fmtNum(s.total_units_sold) + " عدد";
+
+        document.getElementById("anConversion").innerText = s.conversion_rate + "%";
+        document.getElementById("anPendingCount").innerText =
+            "در انتظار پرداخت: " + s.pending_orders_count + " از " + s.total_orders_in_period + " سفارش";
+
+        if (s.best_day) {
+            document.getElementById("anBestDayDate").innerText = s.best_day.jalali_date;
+            document.getElementById("anBestDayRev").innerText =
+                fmtNum(s.best_day.revenue) + " تومان (" + s.best_day.orders_count + " سفارش)";
+        } else {
+            document.getElementById("anBestDayDate").innerText = "-";
+            document.getElementById("anBestDayRev").innerText = "هنوز فروش موفقی در این بازه ثبت نشده";
+        }
+
+        document.getElementById("anShippingNote").innerText = "جمع هزینه ارسال دریافتی: " + fmtNum(s.shipping_total) + " تومان";
+        document.getElementById("anDiscountNote").innerText = "جمع تخفیف اعمال‌شده: " + fmtNum(s.discount_total) + " تومان";
+
+        // Channel breakdown
+        const ch = currentAnalytics.channel_breakdown;
+        document.getElementById("chTgStats").innerText = fmtNum(ch.telegram.revenue) + " تومان (" + ch.telegram.share_percent + "%)";
+        document.getElementById("chTgBar").style.width = ch.telegram.share_percent + "%";
+        document.getElementById("chTgOrders").innerText = ch.telegram.orders_count + " سفارش موفق";
+
+        document.getElementById("chWebStats").innerText = fmtNum(ch.web.revenue) + " تومان (" + ch.web.share_percent + "%)";
+        document.getElementById("chWebBar").style.width = ch.web.share_percent + "%";
+        document.getElementById("chWebOrders").innerText = ch.web.orders_count + " سفارش موفق";
+
+        // Fulfillment breakdown
+        const fb = currentAnalytics.fulfillment_breakdown;
+        document.getElementById("fulfPreparing").innerText = fb.preparing || 0;
+        document.getElementById("fulfShipped").innerText = fb.shipped || 0;
+        document.getElementById("fulfDelivered").innerText = fb.delivered || 0;
+
+        renderDailyChart();
+        renderTopProducts();
+    }
+
+    function renderDailyChart() {
+        const wrap = document.getElementById("dailyChartWrap");
+        if (!currentAnalytics || !currentAnalytics.daily_series || currentAnalytics.daily_series.length === 0) {
+            wrap.innerHTML = "<div class='chart-empty'>داده‌ای برای نمایش نمودار موجود نیست.</div>";
             return;
         }
 
-        filtered.forEach(function (o) {
-            let itemsCellHtml = "";
-            if (o.items && o.items.length > 1) {
-                const lines = o.items.map(function (it, idx) {
-                    return (idx + 1) + ". <strong>" + it.product_name + "</strong> (" + it.quantity + " عدد | رنگ: " + (it.selected_color || "-") + " | سایز: " + (it.selected_size || "-") + ")";
-                });
-                itemsCellHtml = "<span class='badge badge-shipped' style='margin-bottom:4px;'>سبد چندمحصولی (" + o.items.length + " ردیف)</span>" +
-                    "<span class='sub-info'>" + lines.join("<br>") + "</span>";
+        const series = currentAnalytics.daily_series;
+        const maxRaw = Math.max.apply(null, series.map(function (d) { return Number(d[chartMetric] || 0); }));
+
+        if (maxRaw <= 0) {
+            wrap.innerHTML = "<div class='chart-empty'>در این بازه زمانی هنوز سفارش پرداخت‌شده‌ای ثبت نشده است.<br>به محض ثبت پرداخت موفق، روند فروش روزانه در این نمودار نمایش داده می‌شود.</div>";
+            return;
+        }
+
+        const svgHeight = 255;
+        const padLeft = 58;
+        const padRight = 18;
+        const padTop = 20;
+        const padBottom = 38;
+        const innerH = svgHeight - padTop - padBottom;
+
+        const minSvgW = 700;
+        const slotWidth = series.length > 30 ? 22 : Math.max(26, Math.floor((minSvgW - padLeft - padRight) / series.length));
+        const svgWidth = Math.max(minSvgW, padLeft + padRight + series.length * slotWidth);
+        const innerW = svgWidth - padLeft - padRight;
+
+        // Nice rounded max tick
+        const maxVal = chartMetric === "orders_count"
+            ? Math.max(4, Math.ceil(maxRaw / 2) * 2)
+            : Math.ceil(maxRaw * 1.15);
+
+        const ticks = 4;
+        let svgParts = [];
+        svgParts.push("<svg id='salesSvg' width='" + svgWidth + "' height='" + svgHeight + "' viewBox='0 0 " + svgWidth + " " + svgHeight + "' style='display:block;min-width:100%;'>");
+
+        svgParts.push("<defs><linearGradient id='barGrad' x1='0' y1='0' x2='0' y2='1'><stop offset='0%' stop-color='#2563eb'/><stop offset='100%' stop-color='#10b981'/></linearGradient>");
+        svgParts.push("<linearGradient id='areaGrad' x1='0' y1='0' x2='0' y2='1'><stop offset='0%' stop-color='rgba(37,99,235,0.28)'/><stop offset='100%' stop-color='rgba(37,99,235,0.02)'/></linearGradient></defs>");
+
+        // Gridlines & Y labels
+        for (let t = 0; t <= ticks; t++) {
+            const ratio = t / ticks;
+            const y = padTop + innerH - ratio * innerH;
+            const tickVal = maxVal * ratio;
+            svgParts.push("<line x1='" + padLeft + "' y1='" + y + "' x2='" + (svgWidth - padRight) + "' y2='" + y + "' stroke='#e2e8f0' stroke-width='1' stroke-dasharray='" + (t === 0 ? "0" : "4,3") + "'/>");
+            svgParts.push("<text x='" + (padLeft - 8) + "' y='" + (y + 4) + "' text-anchor='end' fill='#64748b' font-size='10.5'>" + fmtShortAxis(tickVal, chartMetric) + "</text>");
+        }
+
+        const stepX = innerW / series.length;
+        const labelEvery = series.length <= 15 ? 1 : (series.length <= 32 ? 3 : 7);
+
+        if (chartMode === "bar") {
+            const barW = Math.max(6, Math.min(28, stepX * 0.62));
+            series.forEach(function (d, idx) {
+                const val = Number(d[chartMetric] || 0);
+                const h = val > 0 ? Math.max(3, (val / maxVal) * innerH) : 0;
+                const cx = padLeft + idx * stepX + stepX / 2;
+                const x = cx - barW / 2;
+                const y = padTop + innerH - h;
+
+                if (h > 0) {
+                    svgParts.push("<rect x='" + x + "' y='" + y + "' width='" + barW + "' height='" + h + "' rx='4' fill='url(#barGrad)' opacity='0.92'/>");
+                }
+                // Transparent hit zone for easy hover
+                svgParts.push("<rect class='chart-hit' data-idx='" + idx + "' x='" + (padLeft + idx * stepX) + "' y='" + padTop + "' width='" + stepX + "' height='" + innerH + "' fill='transparent' style='cursor:pointer;'/>");
+
+                if (idx % labelEvery === 0 || idx === series.length - 1) {
+                    svgParts.push("<text x='" + cx + "' y='" + (svgHeight - 14) + "' text-anchor='middle' fill='#475569' font-size='10'>" + esc(d.short_label) + "</text>");
+                }
+            });
+        } else {
+            let linePts = [];
+            series.forEach(function (d, idx) {
+                const val = Number(d[chartMetric] || 0);
+                const cx = padLeft + idx * stepX + stepX / 2;
+                const cy = padTop + innerH - (val / maxVal) * innerH;
+                linePts.push({ x: cx, y: cy, d: d, idx: idx });
+            });
+
+            const polyStr = linePts.map(function (p) { return p.x + "," + p.y; }).join(" ");
+            const areaStr =
+                linePts[0].x + "," + (padTop + innerH) + " " +
+                polyStr + " " +
+                linePts[linePts.length - 1].x + "," + (padTop + innerH);
+
+            svgParts.push("<polygon points='" + areaStr + "' fill='url(#areaGrad)'/>");
+            svgParts.push("<polyline points='" + polyStr + "' fill='none' stroke='#2563eb' stroke-width='2.5' stroke-linejoin='round' stroke-linecap='round'/>");
+
+            linePts.forEach(function (p) {
+                const val = Number(p.d[chartMetric] || 0);
+                const r = val > 0 ? 4 : 2.3;
+                const fill = val > 0 ? "#10b981" : "#94a3b8";
+                svgParts.push("<circle cx='" + p.x + "' cy='" + p.y + "' r='" + r + "' fill='" + fill + "' stroke='#ffffff' stroke-width='1.5'/>");
+                svgParts.push("<rect class='chart-hit' data-idx='" + p.idx + "' x='" + (padLeft + p.idx * stepX) + "' y='" + padTop + "' width='" + stepX + "' height='" + innerH + "' fill='transparent' style='cursor:pointer;'/>");
+
+                if (p.idx % labelEvery === 0 || p.idx === series.length - 1) {
+                    svgParts.push("<text x='" + p.x + "' y='" + (svgHeight - 14) + "' text-anchor='middle' fill='#475569' font-size='10'>" + esc(p.d.short_label) + "</text>");
+                }
+            });
+        }
+
+        svgParts.push("</svg>");
+        wrap.innerHTML = svgParts.join("");
+
+        // Wire hover tooltip
+        const stage = document.getElementById("chartStage");
+        const tooltip = document.getElementById("chartTooltip");
+        wrap.querySelectorAll(".chart-hit").forEach(function (hit) {
+            hit.addEventListener("mouseenter", function (ev) {
+                const idx = parseInt(hit.getAttribute("data-idx"), 10);
+                const item = series[idx];
+                hit.setAttribute("fill", "rgba(37,99,235,0.08)");
+                tooltip.innerHTML =
+                    "<strong>تاریخ: " + esc(item.jalali_date) + "</strong><br>" +
+                    "فروش: <strong>" + fmtNum(item.revenue) + " تومان</strong><br>" +
+                    "سفارش موفق: <strong>" + item.orders_count + "</strong><br>" +
+                    "تعداد کالا: <strong>" + item.units_sold + " عدد</strong>" +
+                    (item.pending_count > 0 ? "<br><span style='color:#fde68a;'>پرداخت‌نشده: " + item.pending_count + "</span>" : "");
+                tooltip.style.display = "block";
+                positionTooltip(ev, stage, tooltip);
+            });
+            hit.addEventListener("mousemove", function (ev) {
+                positionTooltip(ev, stage, tooltip);
+            });
+            hit.addEventListener("mouseleave", function () {
+                hit.setAttribute("fill", "transparent");
+                tooltip.style.display = "none";
+            });
+        });
+    }
+
+    function positionTooltip(ev, stage, tooltip) {
+        const rect = stage.getBoundingClientRect();
+        let left = ev.clientX - rect.left + stage.scrollLeft + 12;
+        let top = ev.clientY - rect.top - 10;
+        const maxLeft = stage.scrollWidth - 175;
+        if (left > maxLeft) left = Math.max(8, left - 185);
+        if (top < 6) top = 6;
+        tooltip.style.left = left + "px";
+        tooltip.style.top = top + "px";
+    }
+
+    function renderTopProducts() {
+        const barsBox = document.getElementById("topProductsBars");
+        const tbody = document.getElementById("topProductsTableBody");
+        const list = (currentAnalytics && currentAnalytics.top_products) ? currentAnalytics.top_products : [];
+
+        barsBox.innerHTML = "";
+        tbody.innerHTML = "";
+
+        if (list.length === 0) {
+            tbody.innerHTML = "<tr><td colspan='7' style='text-align:center;color:#64748b;padding:24px;'>در این بازه زمانی هنوز کالایی به فروش نرسیده است.</td></tr>";
+            return;
+        }
+
+        // Visual progress bars for Top 5
+        list.slice(0, 5).forEach(function (p, idx) {
+            const div = document.createElement("div");
+            div.className = "progress-item";
+            div.innerHTML =
+                "<div class='progress-label-row'>" +
+                    "<span><strong>" + (idx + 1) + ". " + esc(p.product_name) + "</strong> (" + p.units_sold + " عدد)</span>" +
+                    "<span><strong>" + fmtNum(p.revenue) + " تومان</strong> — " + p.share_percent + "%</span>" +
+                "</div>" +
+                "<div class='progress-track'><div class='progress-fill' style='width:" + Math.max(2, p.share_percent) + "%;'></div></div>";
+            barsBox.appendChild(div);
+        });
+
+        list.forEach(function (p, idx) {
+            const rank = idx + 1;
+            const rankCls = rank <= 3 ? ("rank-" + rank) : "";
+            let stockBadge = "";
+            if (p.is_deleted) {
+                stockBadge = "<span class='badge badge-slate'>حذف‌شده</span>";
+            } else if (p.current_stock <= 0) {
+                stockBadge = "<span class='badge badge-red'>ناموجود (0)</span>";
+            } else if (p.current_stock <= 5) {
+                stockBadge = "<span class='badge badge-amber'>رو به اتمام (" + p.current_stock + ")</span>";
             } else {
-                itemsCellHtml = "<strong>" + o.product_name + "</strong>" +
-                    "<span class='sub-info'>تعداد: " + o.quantity + " | رنگ: " + (o.selected_color || "-") + " | سایز: " + (o.selected_size || "-") + "</span>";
-            }
-
-            let badgeHtml = o.status === "paid"
-                ? "<span class='badge badge-paid'>پرداخت موفق</span><span class='sub-info'>پیگیری: " + (o.ref_id || "-") + "</span>"
-                : "<span class='badge badge-pending'>در انتظار پرداخت</span>";
-
-            let discountSub = "";
-            if (o.discount_code && o.discount_amount > 0) {
-                discountSub += "<span class='sub-info'>تخفیف (" + o.discount_code + "): " + Number(o.discount_amount).toLocaleString() + "-</span>";
-            }
-            if (o.shipping_cost > 0) {
-                discountSub += "<span class='sub-info'>ارسال: " + Number(o.shipping_cost).toLocaleString() + " تومان</span>";
-            }
-
-            let fulfillmentHtml = "<span class='sub-info'>پس از پرداخت فعال می‌شود</span>";
-            if (o.status === "paid") {
-                const fMap = {
-                    "preparing": "<span class='badge badge-preparing'>در حال آماده‌سازی</span>",
-                    "shipped": "<span class='badge badge-shipped'>ارسال‌شده با پست</span>",
-                    "delivered": "<span class='badge badge-delivered'>تحویل‌شده</span>"
-                };
-                fulfillmentHtml = (fMap[o.fulfillment_status] || "") +
-                    "<div style='margin-top:6px;display:flex;flex-direction:column;gap:5px;'>" +
-                    "<input type='text' id='track_" + o.id + "' value='" + (o.tracking_code || "") + "' placeholder='کد رهگیری پستی' style='padding:5px 7px;font-size:12px;'>" +
-                    "<div style='display:flex;gap:4px;'>" +
-                    "<button class='btn' style='padding:5px 8px;font-size:11px;' onclick='saveFulfillment(" + o.id + ", \"shipped\")'>ثبت ارسال</button>" +
-                    "<button class='btn btn-green' style='padding:5px 8px;font-size:11px;' onclick='saveFulfillment(" + o.id + ", \"delivered\")'>تحویل شد</button>" +
-                    "</div></div>";
+                stockBadge = "<span class='badge badge-green'>" + p.current_stock + " عدد</span>";
             }
 
             const tr = document.createElement("tr");
             tr.innerHTML =
-                "<td>#" + o.id + "<span class='sub-info'>" + o.customer_id + "</span></td>" +
-                "<td>" + itemsCellHtml + "</td>" +
-                "<td><strong>" + (o.recipient_name || "-") + "</strong><span class='sub-info'>" + (o.phone_number || "-") + "</span></td>" +
-                "<td><strong>استان " + (o.province || "-") + " - شهر " + (o.city || "-") + "</strong>" +
-                    "<span class='sub-info'>" + (o.shipping_address || "-") + "</span>" +
-                    "<span class='sub-info'>کد پستی: " + (o.postal_code || "-") + "</span>" +
-                "</td>" +
-                "<td><strong>" + Number(o.total_amount).toLocaleString() + " تومان</strong>" + discountSub + "</td>" +
-                "<td>" + badgeHtml + "</td>" +
-                "<td>" + fulfillmentHtml + "</td>";
+                "<td><span class='rank-circle " + rankCls + "'>" + rank + "</span></td>" +
+                "<td><strong>" + esc(p.product_name) + "</strong></td>" +
+                "<td>" + p.units_sold + " عدد</td>" +
+                "<td>" + p.order_count + " سفارش</td>" +
+                "<td><strong>" + fmtNum(p.revenue) + " تومان</strong></td>" +
+                "<td>" + p.share_percent + "%</td>" +
+                "<td>" + stockBadge + "</td>";
             tbody.appendChild(tr);
         });
     }
 
-    async function saveFulfillment(orderId, statusVal) {
-        const trackInput = document.getElementById("track_" + orderId);
-        const trackingCode = trackInput ? trackInput.value.trim() : "";
+    function downloadCsv(filename, headers, rows) {
+        const lines = [headers.join(",")];
+        rows.forEach(function (r) {
+            const escaped = r.map(function (cell) {
+                const s = String(cell === null || cell === undefined ? "" : cell).replace(/"/g, '""');
+                return '"' + s + '"';
+            });
+            lines.push(escaped.join(","));
+        });
+        const csvContent = "\uFEFF" + lines.join("\n");
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = filename;
+        link.click();
+    }
+
+    function exportDailyCsv() {
+        if (!currentAnalytics) return;
+        const rows = currentAnalytics.daily_series.map(function (d) {
+            return [d.jalali_date, d.date, d.revenue, d.orders_count, d.units_sold, d.pending_count];
+        });
+        downloadCsv(
+            "daily_sales_" + currentAnalytics.days + "d.csv",
+            ["تاریخ شمسی", "تاریخ میلادی", "فروش نهایی (تومان)", "سفارش موفق", "تعداد کالا", "سفارش پرداخت نشده"],
+            rows
+        );
+    }
+
+    function exportTopProductsCsv() {
+        if (!currentAnalytics) return;
+        const rows = currentAnalytics.top_products.map(function (p, idx) {
+            return [idx + 1, p.product_name, p.units_sold, p.order_count, p.revenue, p.share_percent + "%", p.current_stock];
+        });
+        downloadCsv(
+            "top_products_" + currentAnalytics.days + "d.csv",
+            ["رتبه", "نام کالا", "تعداد فروش", "تعداد سفارش", "فروش کالا (تومان)", "سهم فروش", "موجودی فعلی"],
+            rows
+        );
+    }
+
+    /* ================= ORDERS ================= */
+
+    function renderOrdersTable() {
+        const tbody = document.getElementById("ordersTableBody");
+        tbody.innerHTML = "";
+        const filterVal = document.getElementById("orderStatusFilter").value;
+        const allOrders = (dashboardData && dashboardData.orders) ? dashboardData.orders : [];
+
+        const orders = allOrders.filter(function (o) {
+            if (filterVal === "paid") return o.status === "paid";
+            if (filterVal === "pending") return o.status !== "paid";
+            if (filterVal === "preparing") return o.status === "paid" && o.fulfillment_status === "preparing";
+            return true;
+        });
+
+        if (orders.length === 0) {
+            tbody.innerHTML = "<tr><td colspan='6' style='text-align:center;color:#64748b;padding:24px;'>سفارشی با این فیلتر یافت نشد.</td></tr>";
+            return;
+        }
+
+        orders.forEach(function (o) {
+            const channel = String(o.customer_id || "").startsWith("tg_") ? "تلگرام" : "وب‌سایت";
+            const itemsText = o.items_summary || ("کالا #" + o.product_id + " (" + o.quantity + ")");
+            const payBadge = o.status === "paid"
+                ? "<span class='badge badge-green'>پرداخت موفق</span><span class='sub-info'>پیگیری: " + esc(o.ref_id || "-") + "</span>"
+                : "<span class='badge badge-amber'>در انتظار پرداخت</span>";
+
+            let fulfCell = "<span class='badge badge-slate'>پس از پرداخت فعال می‌شود</span>";
+            if (o.status === "paid") {
+                fulfCell =
+                    "<div style='display:flex;flex-direction:column;gap:5px;min-width:190px;'>" +
+                        "<select id='fulf_status_" + o.id + "'>" +
+                            "<option value='preparing' " + (o.fulfillment_status === "preparing" ? "selected" : "") + ">در حال آماده‌سازی</option>" +
+                            "<option value='shipped' " + (o.fulfillment_status === "shipped" ? "selected" : "") + ">ارسال‌شده با پست</option>" +
+                            "<option value='delivered' " + (o.fulfillment_status === "delivered" ? "selected" : "") + ">تحویل داده شده</option>" +
+                        "</select>" +
+                        "<input type='text' id='track_code_" + o.id + "' value='" + esc(o.tracking_code || "") + "' placeholder='کد رهگیری ۲۴ رقمی پست'>" +
+                        "<button class='btn btn-sm' onclick='saveOrderFulfillment(" + o.id + ")'>ثبت وضعیت ارسال</button>" +
+                    "</div>";
+            }
+
+            const tr = document.createElement("tr");
+            tr.innerHTML =
+                "<td><strong>#" + o.id + "</strong><span class='sub-info'>" + channel + "</span></td>" +
+                "<td>" + esc(itemsText) + "</td>" +
+                "<td><strong>" + esc(o.recipient_name || "-") + "</strong>" +
+                    "<span class='sub-info'>" + esc(o.phone_number || "-") + "</span>" +
+                    "<span class='sub-info'>" + esc(o.province || "") + " - " + esc(o.city || "") + " | " + esc(o.shipping_address || "") + "</span>" +
+                    "<span class='sub-info'>کدپستی: " + esc(o.postal_code || "-") + "</span>" +
+                "</td>" +
+                "<td><strong>" + fmtNum(o.total_amount) + " تومان</strong>" +
+                    (o.discount_amount > 0 ? "<span class='sub-info'>تخفیف: " + fmtNum(o.discount_amount) + " (" + esc(o.discount_code) + ")</span>" : "") +
+                    (o.shipping_cost > 0 ? "<span class='sub-info'>ارسال: " + fmtNum(o.shipping_cost) + "</span>" : "") +
+                "</td>" +
+                "<td>" + payBadge + "</td>" +
+                "<td>" + fulfCell + "</td>";
+            tbody.appendChild(tr);
+        });
+    }
+
+    async function saveOrderFulfillment(orderId) {
+        const status = document.getElementById("fulf_status_" + orderId).value;
+        const tracking = document.getElementById("track_code_" + orderId).value.trim();
         const res = await fetch("/api/admin/orders/" + orderId + "/fulfillment", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ fulfillment_status: statusVal, tracking_code: trackingCode })
+            body: JSON.stringify({ fulfillment_status: status, tracking_code: tracking })
         });
         const data = await res.json();
         if (!res.ok) {
             alert(data.detail || "خطا در ثبت وضعیت ارسال");
             return;
         }
-        loadDashboard();
+        alert("وضعیت ارسال سفارش #" + orderId + " با موفقیت ذخیره شد.");
+        await loadDashboard();
     }
 
-    function renderProductsTable() {
-        if (!cachedDashboardData) return;
-        const tbody = document.getElementById("productsTableBody");
-        tbody.innerHTML = "";
-
-        cachedDashboardData.products.forEach(function (p) {
-            const imgHtml = p.image_url
-                ? "<img src='" + p.image_url + "' style='width:46px;height:46px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;'>"
-                : "<span class='sub-info'>بدون تصویر</span>";
-
-            const tr = document.createElement("tr");
-            tr.innerHTML =
-                "<td>#" + p.id + "</td>" +
-                "<td>" + imgHtml + "</td>" +
-                "<td><strong>" + p.name + "</strong><span class='sub-info'>" + (p.description || "") + "</span></td>" +
-                "<td>" + Number(p.price).toLocaleString() + "</td>" +
-                "<td><span class='sub-info'>رنگ: " + (p.colors || "-") + "</span><span class='sub-info'>سایز: " + (p.sizes || "-") + "</span></td>" +
-                "<td><input type='number' id='stock_" + p.id + "' value='" + p.stock + "' style='width:72px;padding:5px;'></td>" +
-                "<td style='display:flex;gap:6px;'>" +
-                    "<button class='btn' style='padding:6px 10px;font-size:12px;' onclick='updateProductStock(" + p.id + ")'>ذخیره موجودی</button>" +
-                    "<button class='btn btn-red' style='padding:6px 10px;font-size:12px;' onclick='deleteProductItem(" + p.id + ")'>حذف</button>" +
-                "</td>";
-            tbody.appendChild(tr);
-        });
-    }
-
-    async function addNewProduct() {
-        let uploadedImageUrl = "";
-        const fileInput = document.getElementById("prodImageFile");
-        if (fileInput.files && fileInput.files.length > 0) {
-            const formData = new FormData();
-            formData.append("file", fileInput.files[0]);
-            const upRes = await fetch("/api/admin/products/upload-image", { method: "POST", body: formData });
-            const upData = await upRes.json();
-            if (!upRes.ok) {
-                alert(upData.detail || "خطا در آپلود تصویر");
-                return;
-            }
-            uploadedImageUrl = upData.image_url;
+    async function runAbandonedReminders() {
+        const res = await fetch("/api/admin/run-abandoned-reminders", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+            alert(data.detail || "خطا در اجرای یادآوری‌ها");
+            return;
         }
+        alert("تعداد " + (data.sent_count || 0) + " پیام یادآوری سبد خرید رهاشده ارسال شد.");
+    }
 
+    /* ================= PRODUCTS ================= */
+
+    async function uploadProductImage() {
+        const fileInput = document.getElementById("prodImageFile");
+        const statusEl = document.getElementById("prodImageStatus");
+        if (!fileInput.files || fileInput.files.length === 0) return;
+
+        statusEl.innerText = "در حال آپلود تصویر...";
+        const formData = new FormData();
+        formData.append("file", fileInput.files[0]);
+
+        const res = await fetch("/api/admin/products/upload-image", {
+            method: "POST",
+            body: formData
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            statusEl.innerText = data.detail || "خطا در آپلود";
+            return;
+        }
+        document.getElementById("prodImageUrl").value = data.image_url;
+        statusEl.innerText = "تصویر با موفقیت آپلود شد.";
+    }
+
+    async function submitNewProduct() {
         const payload = {
             name: document.getElementById("prodName").value.trim(),
             price: parseInt(document.getElementById("prodPrice").value || "0", 10),
@@ -800,9 +1464,8 @@ def get_admin_html():
             colors: document.getElementById("prodColors").value.trim(),
             sizes: document.getElementById("prodSizes").value.trim(),
             description: document.getElementById("prodDesc").value.trim(),
-            image_url: uploadedImageUrl
+            image_url: document.getElementById("prodImageUrl").value.trim()
         };
-
         const res = await fetch("/api/admin/products", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -819,54 +1482,68 @@ def get_admin_html():
         document.getElementById("prodColors").value = "";
         document.getElementById("prodSizes").value = "";
         document.getElementById("prodDesc").value = "";
-        fileInput.value = "";
-        loadDashboard();
+        document.getElementById("prodImageUrl").value = "";
+        document.getElementById("prodImageStatus").innerText = "";
+        await loadDashboard();
     }
 
-    async function updateProductStock(productId) {
-        const stockVal = parseInt(document.getElementById("stock_" + productId).value || "0", 10);
-        const res = await fetch("/api/admin/products/" + productId + "/stock", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ stock: stockVal })
-        });
-        if (res.ok) loadDashboard();
-    }
-
-    async function deleteProductItem(productId) {
-        if (!confirm("این محصول حذف شود؟")) return;
-        const res = await fetch("/api/admin/products/" + productId, { method: "DELETE" });
-        if (res.ok) loadDashboard();
-    }
-
-    function renderDiscountsTable() {
-        if (!cachedDashboardData) return;
-        const tbody = document.getElementById("discountsTableBody");
+    function renderProductsTable() {
+        const tbody = document.getElementById("productsTableBody");
         tbody.innerHTML = "";
+        const products = (dashboardData && dashboardData.products) ? dashboardData.products : [];
 
-        cachedDashboardData.discounts.forEach(function (d) {
-            const valLabel = d.discount_type === "percent"
-                ? d.discount_value + " درصد"
-                : Number(d.discount_value).toLocaleString() + " تومان";
-            const statusBadge = d.is_active
-                ? "<span class='badge badge-paid'>فعال</span>"
-                : "<span class='badge badge-pending'>غیرفعال</span>";
+        if (products.length === 0) {
+            tbody.innerHTML = "<tr><td colspan='5' style='text-align:center;color:#64748b;padding:24px;'>هنوز محصولی اضافه نشده است.</td></tr>";
+            return;
+        }
+
+        products.forEach(function (p) {
+            const imgHtml = p.image_url
+                ? "<img class='prod-thumb' src='" + esc(p.image_url) + "' alt=''>"
+                : "<span class='badge badge-slate'>بدون عکس</span>";
 
             const tr = document.createElement("tr");
             tr.innerHTML =
-                "<td><strong>" + d.code + "</strong></td>" +
-                "<td>" + valLabel + "</td>" +
-                "<td>" + d.used_count + " / " + (d.max_uses > 0 ? d.max_uses : "نامحدود") + "</td>" +
-                "<td>" + statusBadge + "</td>" +
-                "<td style='display:flex;gap:6px;'>" +
-                    "<button class='btn btn-outline' style='padding:5px 9px;font-size:12px;' onclick='toggleDiscount(" + d.id + ")'>تغییر وضعیت</button>" +
-                    "<button class='btn btn-red' style='padding:5px 9px;font-size:12px;' onclick='deleteDiscount(" + d.id + ")'>حذف</button>" +
-                "</td>";
+                "<td>" + imgHtml + "</td>" +
+                "<td><strong>" + esc(p.name) + "</strong>" +
+                    (p.colors ? "<span class='sub-info'>رنگ: " + esc(p.colors) + "</span>" : "") +
+                    (p.sizes ? "<span class='sub-info'>سایز: " + esc(p.sizes) + "</span>" : "") +
+                "</td>" +
+                "<td><strong>" + fmtNum(p.price) + "</strong></td>" +
+                "<td>" +
+                    "<div style='display:flex;gap:6px;align-items:center;'>" +
+                        "<input type='number' id='stk_" + p.id + "' value='" + p.stock + "' style='width:74px;'>" +
+                        "<button class='btn btn-sm' onclick='saveProductStock(" + p.id + ")'>ذخیره</button>" +
+                    "</div>" +
+                "</td>" +
+                "<td><button class='btn btn-red btn-sm' onclick='deleteProductRow(" + p.id + ")'>حذف</button></td>";
             tbody.appendChild(tr);
         });
     }
 
-    async function createDiscount() {
+    async function saveProductStock(productId) {
+        const stock = parseInt(document.getElementById("stk_" + productId).value || "0", 10);
+        const res = await fetch("/api/admin/products/" + productId + "/stock", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ stock })
+        });
+        if (!res.ok) {
+            alert("خطا در به‌روزرسانی موجودی");
+            return;
+        }
+        await loadDashboard();
+    }
+
+    async function deleteProductRow(productId) {
+        if (!confirm("این محصول حذف شود؟")) return;
+        await fetch("/api/admin/products/" + productId, { method: "DELETE" });
+        await loadDashboard();
+    }
+
+    /* ================= DISCOUNTS ================= */
+
+    async function submitNewDiscount() {
         const payload = {
             code: document.getElementById("discCode").value.trim(),
             discount_type: document.getElementById("discType").value,
@@ -880,75 +1557,106 @@ def get_admin_html():
         });
         const data = await res.json();
         if (!res.ok) {
-            alert(data.detail || "خطا در ساخت کد تخفیف");
+            alert(data.detail || "خطا در ثبت کد تخفیف");
             return;
         }
         document.getElementById("discCode").value = "";
         document.getElementById("discValue").value = "";
-        loadDashboard();
+        await loadDashboard();
     }
 
-    async function toggleDiscount(id) {
-        const res = await fetch("/api/admin/discounts/" + id + "/toggle", { method: "PATCH" });
-        if (res.ok) loadDashboard();
-    }
-
-    async function deleteDiscount(id) {
-        const res = await fetch("/api/admin/discounts/" + id, { method: "DELETE" });
-        if (res.ok) loadDashboard();
-    }
-
-    function renderChatThreads() {
-        if (!cachedDashboardData) return;
-        const container = document.getElementById("chatThreadsList");
-        container.innerHTML = "";
-
-        if (cachedDashboardData.chat_threads.length === 0) {
-            container.innerHTML = "<div style='padding:16px;font-size:12.5px;color:#64748b;'>هنوز گفت‌وگویی ثبت نشده است.</div>";
+    function renderDiscountsTable() {
+        const tbody = document.getElementById("discountsTableBody");
+        tbody.innerHTML = "";
+        const list = (dashboardData && dashboardData.discounts) ? dashboardData.discounts : [];
+        if (list.length === 0) {
+            tbody.innerHTML = "<tr><td colspan='5' style='text-align:center;color:#64748b;padding:24px;'>کد تخفیفی ثبت نشده است.</td></tr>";
             return;
         }
+        list.forEach(function (d) {
+            const valLabel = d.discount_type === "percent" ? (d.discount_value + "%") : (fmtNum(d.discount_value) + " تومان");
+            const useLabel = d.max_uses > 0 ? (d.used_count + " / " + d.max_uses) : (d.used_count + " / نامحدود");
+            const statusBadge = d.is_active
+                ? "<span class='badge badge-green'>فعال</span>"
+                : "<span class='badge badge-red'>غیرفعال</span>";
 
-        cachedDashboardData.chat_threads.forEach(function (t) {
+            const tr = document.createElement("tr");
+            tr.innerHTML =
+                "<td><strong>" + esc(d.code) + "</strong></td>" +
+                "<td>" + valLabel + "</td>" +
+                "<td>" + useLabel + "</td>" +
+                "<td>" + statusBadge + "</td>" +
+                "<td style='display:flex;gap:6px;'>" +
+                    "<button class='btn btn-outline btn-sm' onclick='toggleDiscountRow(" + d.id + ")'>تغییر وضعیت</button>" +
+                    "<button class='btn btn-red btn-sm' onclick='deleteDiscountRow(" + d.id + ")'>حذف</button>" +
+                "</td>";
+            tbody.appendChild(tr);
+        });
+    }
+
+    async function toggleDiscountRow(codeId) {
+        await fetch("/api/admin/discounts/" + codeId + "/toggle", { method: "PATCH" });
+        await loadDashboard();
+    }
+
+    async function deleteDiscountRow(codeId) {
+        await fetch("/api/admin/discounts/" + codeId, { method: "DELETE" });
+        await loadDashboard();
+    }
+
+    /* ================= CHATS CRM ================= */
+
+    function renderChatThreads() {
+        const listEl = document.getElementById("chatThreadList");
+        listEl.innerHTML = "";
+        const threads = (dashboardData && dashboardData.chat_threads) ? dashboardData.chat_threads : [];
+        if (threads.length === 0) {
+            listEl.innerHTML = "<div style='padding:20px;text-align:center;color:#64748b;font-size:12.5px;'>هنوز گفتگویی ثبت نشده است.</div>";
+            return;
+        }
+        threads.forEach(function (th) {
             const div = document.createElement("div");
             div.className = "thread-item";
             div.innerHTML =
-                "<div style='display:flex;justify-content:space-between;font-size:12px;'>" +
-                    "<strong>" + t.customer_id + "</strong>" +
-                    "<span class='badge badge-shipped'>" + t.channel + "</span>" +
-                "</div>" +
-                "<div class='sub-info'>" + (t.last_message || "").slice(0, 65) + "</div>";
-            div.onclick = function () { loadChatMessages(t.customer_id); };
-            container.appendChild(div);
+                "<strong>" + esc(th.customer_id) + "</strong> <span class='badge badge-blue'>" + esc(th.channel) + "</span>" +
+                "<span class='sub-info'>" + esc((th.last_message || "").slice(0, 65)) + "</span>";
+            div.onclick = function () {
+                document.querySelectorAll(".thread-item").forEach(function (el) { el.classList.remove("active"); });
+                div.classList.add("active");
+                openChatThread(th.customer_id);
+            };
+            listEl.appendChild(div);
         });
     }
 
-    async function loadChatMessages(customerId) {
-        const viewer = document.getElementById("chatMessagesViewer");
-        viewer.innerHTML = "<div style='text-align:center;color:#64748b;'>در حال بارگذاری...</div>";
+    async function openChatThread(customerId) {
+        const view = document.getElementById("chatThreadView");
+        view.innerHTML = "<div style='color:#64748b;font-size:12.5px;'>در حال بارگذاری گفتگو...</div>";
         const res = await fetch("/api/admin/chats/" + encodeURIComponent(customerId));
         if (!res.ok) return;
         const data = await res.json();
-
-        viewer.innerHTML = "";
-        data.messages.forEach(function (m) {
-            const bubble = document.createElement("div");
-            bubble.className = "msg-bubble " + (m.role === "user" ? "msg-user" : "msg-bot");
-            bubble.innerText = m.message_text;
-            viewer.appendChild(bubble);
+        view.innerHTML = "";
+        (data.messages || []).forEach(function (m) {
+            const div = document.createElement("div");
+            div.className = "msg-bubble " + (m.role === "user" ? "msg-user" : "msg-assistant");
+            div.innerText = m.message_text || "";
+            view.appendChild(div);
         });
-        viewer.scrollTop = viewer.scrollHeight;
+        view.scrollTop = view.scrollHeight;
     }
+
+    /* ================= SETTINGS ================= */
 
     async function saveStoreSettings() {
         const payload = {
             store_name: document.getElementById("setStoreName").value.trim(),
+            shipping_fee: parseInt(document.getElementById("setShippingFee").value || "0", 10),
+            free_shipping_threshold: parseInt(document.getElementById("setFreeThreshold").value || "0", 10),
+            abandoned_cart_minutes: parseInt(document.getElementById("setAbandonedMins").value || "30", 10),
             telegram_bot_token: document.getElementById("setTgToken").value.trim(),
             owner_telegram_chat_id: document.getElementById("setOwnerChatId").value.trim(),
             zarinpal_merchant_id: document.getElementById("setMerchantId").value.trim(),
             zarinpal_sandbox: document.getElementById("setSandbox").value === "true",
-            shipping_fee: parseInt(document.getElementById("setShippingFee").value || "0", 10),
-            free_shipping_threshold: parseInt(document.getElementById("setFreeThreshold").value || "0", 10),
-            abandoned_cart_minutes: parseInt(document.getElementById("setAbandonedMins").value || "30", 10),
             welcome_message: document.getElementById("setWelcomeMsg").value.trim()
         };
         const res = await fetch("/api/admin/settings", {
@@ -956,63 +1664,23 @@ def get_admin_html():
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
         });
-        if (res.ok) {
-            alert("تنظیمات با موفقیت ذخیره شد.");
-            loadDashboard();
+        const data = await res.json();
+        if (!res.ok) {
+            alert(data.detail || "خطا در ذخیره تنظیمات");
+            return;
         }
+        alert("تنظیمات فروشگاه ذخیره شد.");
+        await loadDashboard();
     }
 
-    async function sendTestTelegramAlert() {
+    async function testTelegramAlert() {
         const res = await fetch("/api/admin/test-telegram-alert", { method: "POST" });
         const data = await res.json();
         if (!res.ok) {
-            alert(data.detail || "خطا در ارسال پیام تست");
+            alert(data.detail || "ارسال پیام تست ناموفق بود.");
             return;
         }
-        alert("پیام تست به تلگرام مدیر ارسال شد.");
-    }
-
-    async function triggerAbandonedReminders() {
-        const res = await fetch("/api/admin/run-abandoned-reminders", { method: "POST" });
-        const data = await res.json();
-        if (res.ok) {
-            alert("تعداد " + data.sent_count + " پیام یادآوری سبد خرید رهاشده ارسال شد.");
-        }
-    }
-
-    function exportOrdersCsv() {
-        if (!cachedDashboardData || !cachedDashboardData.orders.length) {
-            alert("سفارشی برای خروجی گرفتن وجود ندارد.");
-            return;
-        }
-        const rows = [
-            ["شماره سفارش", "مشتری", "اقلام سفارش", "تعداد کل", "گیرنده", "موبایل", "استان", "شهر", "آدرس", "کد پستی", "مبلغ کل", "وضعیت مالی", "کد پیگیری بانکی", "کد رهگیری پستی"]
-        ];
-        cachedDashboardData.orders.forEach(function (o) {
-            rows.push([
-                o.id,
-                o.customer_id,
-                (o.items_summary || o.product_name).replace(/,/g, " "),
-                o.quantity,
-                o.recipient_name,
-                o.phone_number,
-                o.province,
-                o.city,
-                (o.shipping_address || "").replace(/,/g, " "),
-                o.postal_code,
-                o.total_amount,
-                o.status,
-                o.ref_id,
-                o.tracking_code
-            ]);
-        });
-        const csvContent = "\uFEFF" + rows.map(function (r) { return r.join(","); }).join("\n");
-        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "orders_export.csv";
-        link.click();
+        alert("پیام تست با موفقیت به تلگرام مدیر ارسال شد.");
     }
 
     loadDashboard();
