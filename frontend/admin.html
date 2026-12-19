@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>پنل مدیریت فروشگاه | Chat2Cart</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/admin.css">
 </head>
 <body>
 
@@ -77,6 +77,10 @@
             <span class="tab-badge hidden" id="lowStockBadge">0</span>
         </button>
         <button class="nav-tab" data-tab="discounts" onclick="switchTab('discounts', this)">کدهای تخفیف</button>
+        <button class="nav-tab" data-tab="reviews" onclick="switchTab('reviews', this)">
+            نظرات مشتریان
+            <span class="tab-badge hidden" id="pendingReviewsBadge">0</span>
+        </button>
         <button class="nav-tab" data-tab="chats" onclick="switchTab('chats', this)">گفتگوهای مشتریان</button>
         <button class="nav-tab" data-tab="settings" onclick="switchTab('settings', this)">تنظیمات و اتصال</button>
     </div>
@@ -389,7 +393,58 @@
         </div>
     </div>
 
-    <!-- TAB 5: CHATS CRM -->
+    <!-- TAB 5: REVIEWS -->
+    <div id="tab_reviews" class="hidden">
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-title">کل نظرات ثبت‌شده</div>
+                <div class="stat-value" id="revTotalCount">0</div>
+            </div>
+            <div class="stat-card amber">
+                <div class="stat-title">در انتظار تایید</div>
+                <div class="stat-value" id="revPendingCount">0</div>
+            </div>
+            <div class="stat-card green">
+                <div class="stat-title">نظرات تاییدشده</div>
+                <div class="stat-value" id="revApprovedCount">0</div>
+            </div>
+            <div class="stat-card purple">
+                <div class="stat-title">میانگین امتیاز تاییدشده</div>
+                <div class="stat-value" id="revAvgRating">0 / 5</div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2>مدیریت نظرات، امتیازها و پاسخ فروشگاه</h2>
+                <div class="toolbar-row">
+                    <select id="reviewStatusFilter" onchange="renderReviewsTable()">
+                        <option value="all">همه نظرات</option>
+                        <option value="pending">فقط در انتظار تایید</option>
+                        <option value="approved">فقط تاییدشده</option>
+                        <option value="rejected">فقط ردشده</option>
+                    </select>
+                </div>
+            </div>
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>محصول و سفارش</th>
+                            <th>خریدار</th>
+                            <th>امتیاز</th>
+                            <th>متن نظر و پاسخ فروشگاه</th>
+                            <th>وضعیت</th>
+                            <th>عملیات</th>
+                        </tr>
+                    </thead>
+                    <tbody id="reviewsTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- TAB 6: CHATS CRM -->
     <div id="tab_chats" class="hidden">
         <div class="card">
             <div class="card-header">
@@ -404,7 +459,7 @@
         </div>
     </div>
 
-    <!-- TAB 6: SETTINGS -->
+    <!-- TAB 7: SETTINGS -->
     <div id="tab_settings" class="hidden">
         <div class="card">
             <div class="card-header">
@@ -459,6 +514,6 @@
     </div>
 </div>
 
-<script src="/static/js/app.js"></script>
+<script src="/static/js/admin.js"></script>
 </body>
 </html>

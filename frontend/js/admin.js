@@ -86,7 +86,7 @@ async function logoutSeller() {
 }
 
 function switchTab(tabId, btnEl) {
-    const allIds = ["analytics", "orders", "products", "discounts", "chats", "settings"];
+    const allIds = ["analytics", "orders", "products", "discounts", "reviews", "chats", "settings"];
     allIds.forEach(function (id) {
         document.getElementById("tab_" + id).classList.toggle("hidden", id !== tabId);
     });
@@ -132,6 +132,14 @@ async function loadDashboard() {
         lowStockBadge.classList.add("hidden");
     }
 
+    const pendingReviewsBadge = document.getElementById("pendingReviewsBadge");
+    if (stats.pending_reviews_count > 0) {
+        pendingReviewsBadge.innerText = stats.pending_reviews_count;
+        pendingReviewsBadge.classList.remove("hidden");
+    } else {
+        pendingReviewsBadge.classList.add("hidden");
+    }
+
     // All-time order KPIs
     document.getElementById("allTimeRevenue").innerText = fmtNum(stats.total_revenue) + " تومان";
     document.getElementById("allTimePaidCount").innerText = stats.paid_orders_count + " سفارش";
@@ -152,6 +160,7 @@ async function loadDashboard() {
     renderOrdersTable();
     renderProductsTable();
     renderDiscountsTable();
+    renderReviewsTable();
     renderChatThreads();
 
     if (chartDays === 14 && dashboardData.analytics) {
@@ -652,6 +661,9 @@ function renderProductsTable() {
             "<td><strong>" + esc(p.name) + "</strong>" +
                 (p.colors ? "<span class='sub-info'>رنگ: " + esc(p.colors) + "</span>" : "") +
                 (p.sizes ? "<span class='sub-info'>سایز: " + esc(p.sizes) + "</span>" : "") +
+                (p.review_count > 0
+                    ? "<span class='rating-pill'>★ " + p.avg_rating + " (" + p.review_count + " نظر)</span>"
+                    : "") +
             "</td>" +
             "<td><strong>" + fmtNum(p.price) + "</strong></td>" +
             "<td>" +
@@ -745,6 +757,105 @@ async function toggleDiscountRow(codeId) {
 
 async function deleteDiscountRow(codeId) {
     await fetch("/api/admin/discounts/" + codeId, { method: "DELETE" });
+    await loadDashboard();
+}
+
+/* ================= REVIEWS ================= */
+
+function renderStarsText(rating) {
+    const r = Math.max(0, Math.min(5, parseInt(rating || 0, 10)));
+    return "<span class='star-inline'>" + "★".repeat(r) + "</span>" +
+           "<span class='star-inline star-muted'>" + "★".repeat(5 - r) + "</span>";
+}
+
+function renderReviewsTable() {
+    const tbody = document.getElementById("reviewsTableBody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    const allReviews = (dashboardData && dashboardData.reviews) ? dashboardData.reviews : [];
+    const approved = allReviews.filter(function (r) { return r.status === "approved"; });
+    const pending = allReviews.filter(function (r) { return r.status === "pending"; });
+    const avgScore = approved.length > 0
+        ? (approved.reduce(function (acc, r) { return acc + Number(r.rating || 0); }, 0) / approved.length).toFixed(1)
+        : "0";
+
+    document.getElementById("revTotalCount").innerText = allReviews.length;
+    document.getElementById("revPendingCount").innerText = pending.length;
+    document.getElementById("revApprovedCount").innerText = approved.length;
+    document.getElementById("revAvgRating").innerText = avgScore + " / 5";
+
+    const filterVal = document.getElementById("reviewStatusFilter").value;
+    const list = allReviews.filter(function (r) {
+        return filterVal === "all" || r.status === filterVal;
+    });
+
+    if (list.length === 0) {
+        tbody.innerHTML = "<tr><td colspan='6' style='text-align:center;color:#64748b;padding:24px;'>نظری در این وضعیت وجود ندارد.</td></tr>";
+        return;
+    }
+
+    list.forEach(function (r) {
+        let statusBadge = "<span class='badge badge-amber'>در انتظار تایید</span>";
+        if (r.status === "approved") statusBadge = "<span class='badge badge-green'>تاییدشده</span>";
+        if (r.status === "rejected") statusBadge = "<span class='badge badge-red'>ردشده</span>";
+
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+            "<td><strong>" + esc(r.product_name) + "</strong>" +
+                "<span class='sub-info'>سفارش #" + r.order_id + " | " + esc(r.created_at_jalali || "") + "</span>" +
+            "</td>" +
+            "<td><strong>" + esc(r.customer_name) + "</strong>" +
+                "<span class='sub-info' dir='ltr'>" + esc(r.phone_number || "") + "</span>" +
+            "</td>" +
+            "<td>" + renderStarsText(r.rating) + "<span class='sub-info'>" + r.rating + " از ۵</span></td>" +
+            "<td style='min-width:250px;'>" +
+                "<div class='review-comment'>" + esc(r.comment || "(بدون متن، فقط امتیاز)") + "</div>" +
+                "<textarea class='review-reply-input' id='rev_reply_" + r.id + "' placeholder='پاسخ فروشگاه به این نظر...'>" + esc(r.seller_reply || "") + "</textarea>" +
+            "</td>" +
+            "<td>" + statusBadge + "</td>" +
+            "<td>" +
+                "<div class='review-actions'>" +
+                    "<button class='btn btn-green btn-sm' onclick=\"moderateReview(" + r.id + ", 'approved')\">تایید</button>" +
+                    "<button class='btn btn-outline btn-sm' onclick='saveReviewReply(" + r.id + ")'>ذخیره پاسخ</button>" +
+                    "<button class='btn btn-outline btn-sm' onclick=\"moderateReview(" + r.id + ", 'rejected')\">رد</button>" +
+                    "<button class='btn btn-red btn-sm' onclick='deleteReviewRow(" + r.id + ")'>حذف</button>" +
+                "</div>" +
+            "</td>";
+        tbody.appendChild(tr);
+    });
+}
+
+async function moderateReview(reviewId, newStatus) {
+    const replyEl = document.getElementById("rev_reply_" + reviewId);
+    const replyText = replyEl ? replyEl.value.trim() : "";
+    const res = await fetch("/api/admin/reviews/" + reviewId, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: newStatus, seller_reply: replyText })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+        alert(data.detail || "خطا در به‌روزرسانی وضعیت نظر");
+        return;
+    }
+    await loadDashboard();
+}
+
+async function saveReviewReply(reviewId) {
+    const allReviews = (dashboardData && dashboardData.reviews) ? dashboardData.reviews : [];
+    const current = allReviews.find(function (r) { return r.id === reviewId; });
+    const status = current ? current.status : "approved";
+    await moderateReview(reviewId, status);
+}
+
+async function deleteReviewRow(reviewId) {
+    if (!confirm("این نظر به صورت کامل حذف شود؟")) return;
+    const res = await fetch("/api/admin/reviews/" + reviewId, { method: "DELETE" });
+    if (!res.ok) {
+        alert("خطا در حذف نظر");
+        return;
+    }
     await loadDashboard();
 }
 
