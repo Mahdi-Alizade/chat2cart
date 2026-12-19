@@ -79,6 +79,21 @@ def format_jalali_pair(date_obj):
     return f"{jy:04d}/{jm:02d}/{jd:02d}", f"{jm:02d}/{jd:02d}"
 
 
+def iso_to_jalali(iso_str):
+    if not iso_str:
+        return ""
+    try:
+        date_part = str(iso_str)[:10]
+        parts = date_part.split("-")
+        if len(parts) != 3:
+            return ""
+        d_obj = datetime.date(int(parts[0]), int(parts[1]), int(parts[2]))
+        full_str, _ = format_jalali_pair(d_obj)
+        return full_str
+    except Exception:
+        return ""
+
+
 def init_db():
     conn = get_connection()
     cur = conn.cursor()
@@ -224,6 +239,28 @@ def init_db():
             message_text TEXT NOT NULL,
             created_at TEXT NOT NULL
         )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS product_reviews (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            store_id INTEGER NOT NULL DEFAULT 1,
+            product_id INTEGER NOT NULL,
+            order_id INTEGER NOT NULL,
+            customer_name TEXT NOT NULL,
+            phone_number TEXT NOT NULL,
+            rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+            comment TEXT DEFAULT '',
+            seller_reply TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL,
+            UNIQUE(order_id, product_id)
+        )
+    """)
+
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_reviews_store_product_status
+        ON product_reviews (store_id, product_id, status)
     """)
 
     # Seed default store if none exists
@@ -439,29 +476,37 @@ def calculate_shipping_cost(store, items_amount):
 
 # --- Products Operations ---
 
-def enrich_product_row(row):
+def enrich_product_row(row, rating_stats=None):
     item = dict(row)
     item["color_list"] = split_csv_options(item.get("colors", ""))
     item["size_list"] = split_csv_options(item.get("sizes", ""))
+    if rating_stats is not None:
+        item["avg_rating"] = rating_stats.get("avg_rating", 0.0)
+        item["review_count"] = rating_stats.get("review_count", 0)
+    else:
+        item["avg_rating"] = 0.0
+        item["review_count"] = 0
     return item
 
 
 def get_all_products(store_id=1):
+    stats_map = get_product_rating_stats_map(store_id=store_id)
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT * FROM products WHERE store_id = ? ORDER BY id DESC", (store_id,))
-    rows = [enrich_product_row(r) for r in cur.fetchall()]
+    rows = [enrich_product_row(r, stats_map.get(r["id"])) for r in cur.fetchall()]
     conn.close()
     return rows
 
 
 def get_product_by_id(product_id, store_id=1):
+    stats_map = get_product_rating_stats_map(store_id=store_id, product_id=product_id)
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("SELECT * FROM products WHERE id = ? AND store_id = ?", (product_id, store_id))
     row = cur.fetchone()
     conn.close()
-    return enrich_product_row(row) if row is not None else None
+    return enrich_product_row(row, stats_map.get(product_id)) if row is not None else None
 
 
 def add_product(name, price, stock, description="", colors="", sizes="", store_id=1, image_url=""):
@@ -1169,6 +1214,270 @@ def get_store_sales_analytics(store_id=1, days=14):
         "channel_breakdown": channel_stats,
         "fulfillment_breakdown": fulfillment_stats
     }
+
+
+# --- Product Reviews & Ratings Operations ---
+
+def get_product_rating_stats_map(store_id, product_id=None):
+    conn = get_connection()
+    cur = conn.cursor()
+    if product_id is not None:
+        cur.execute("""
+            SELECT product_id, COUNT(*) AS cnt, AVG(rating) AS avg_rating
+            FROM product_reviews
+            WHERE store_id = ? AND product_id = ? AND status = 'approved'
+            GROUP BY product_id
+        """, (store_id, int(product_id)))
+    else:
+        cur.execute("""
+            SELECT product_id, COUNT(*) AS cnt, AVG(rating) AS avg_rating
+            FROM product_reviews
+            WHERE store_id = ? AND status = 'approved'
+            GROUP BY product_id
+        """, (store_id,))
+    rows = cur.fetchall()
+    conn.close()
+
+    stats = {}
+    for r in rows:
+        stats[r["product_id"]] = {
+            "avg_rating": round(float(r["avg_rating"] or 0.0), 1),
+            "review_count": int(r["cnt"] or 0)
+        }
+    return stats
+
+
+def get_order_reviewable_items(store_id, order_id, raw_phone):
+    clean_phone = normalize_mobile_lookup(raw_phone)
+    if len(clean_phone) != 11 or not clean_phone.startswith("09"):
+        return False, "شماره موبایل وارد شده معتبر نیست (مثال: 09123456789)."
+
+    order = get_order_by_id(order_id)
+    if order is None or order["store_id"] != store_id:
+        return False, "سفارشی با این مشخصات در این فروشگاه یافت نشد."
+
+    stored_phone = normalize_mobile_lookup(order.get("phone_number", ""))
+    if stored_phone != clean_phone:
+        return False, "شماره موبایل با اطلاعات ثبت‌شده روی این سفارش مطابقت ندارد."
+
+    if order["status"] != "paid":
+        return False, "ثبت نظر فقط برای سفارش‌های پرداخت‌شده امکان‌پذیر است."
+
+    # اگر خواستید نظردهی را فقط به سفارش‌های تحویل‌شده محدود کنید، دو خط زیر را فعال کنید:
+    # if order.get("fulfillment_status") != "delivered":
+    #     return False, "ثبت نظر پس از تحویل نهایی مرسوله فعال می‌شود."
+
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT product_id, rating, status FROM product_reviews WHERE store_id = ? AND order_id = ?",
+        (store_id, order_id)
+    )
+    existing_map = {r["product_id"]: dict(r) for r in cur.fetchall()}
+    conn.close()
+
+    raw_items = order.get("items") or []
+    seen_pids = set()
+    items = []
+
+    if len(raw_items) > 0:
+        for it in raw_items:
+            pid = int(it["product_id"])
+            if pid in seen_pids:
+                continue
+            seen_pids.add(pid)
+            ex = existing_map.get(pid)
+            items.append({
+                "product_id": pid,
+                "product_name": it["product_name"],
+                "already_reviewed": ex is not None,
+                "existing_rating": ex["rating"] if ex else None,
+                "existing_status": ex["status"] if ex else None
+            })
+    else:
+        pid = int(order["product_id"])
+        prod = get_product_by_id(pid, store_id=store_id)
+        ex = existing_map.get(pid)
+        items.append({
+            "product_id": pid,
+            "product_name": prod["name"] if prod is not None else f"محصول #{pid}",
+            "already_reviewed": ex is not None,
+            "existing_rating": ex["rating"] if ex else None,
+            "existing_status": ex["status"] if ex else None
+        })
+
+    return True, {
+        "order_id": order["id"],
+        "customer_name": str(order.get("recipient_name") or "").strip(),
+        "items": items
+    }
+
+
+def submit_product_review(store_id, order_id, raw_phone, product_id, rating, comment="", customer_name=""):
+    try:
+        safe_rating = int(rating)
+    except (TypeError, ValueError):
+        return False, "امتیاز باید عددی بین ۱ تا ۵ باشد."
+    if safe_rating < 1 or safe_rating > 5:
+        return False, "امتیاز باید بین ۱ تا ۵ ستاره باشد."
+
+    try:
+        safe_pid = int(product_id)
+    except (TypeError, ValueError):
+        return False, "شناسه محصول نامعتبر است."
+
+    clean_comment = str(comment or "").strip()
+    if len(clean_comment) > 1000:
+        return False, "متن نظر نباید بیشتر از ۱۰۰۰ کاراکتر باشد."
+
+    ok, data = get_order_reviewable_items(store_id=store_id, order_id=order_id, raw_phone=raw_phone)
+    if not ok:
+        return False, data
+
+    matched = next((it for it in data["items"] if it["product_id"] == safe_pid), None)
+    if matched is None:
+        return False, "این محصول در اقلام سفارش تاییدشده شما وجود ندارد."
+    if matched["already_reviewed"]:
+        return False, "برای این محصول در این سفارش قبلاً نظر ثبت کرده‌اید."
+
+    clean_name = str(customer_name or "").strip()[:60]
+    if not clean_name:
+        clean_name = data["customer_name"][:60] or "خریدار تاییدشده"
+
+    clean_phone = normalize_mobile_lookup(raw_phone)
+    now_iso = datetime.datetime.utcnow().isoformat()
+
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("""
+            INSERT INTO product_reviews (
+                store_id, product_id, order_id, customer_name, phone_number,
+                rating, comment, seller_reply, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'pending', ?)
+        """, (store_id, safe_pid, int(order_id), clean_name, clean_phone, safe_rating, clean_comment, now_iso))
+        new_id = cur.lastrowid
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        return False, "برای این محصول در این سفارش قبلاً نظر ثبت شده است."
+
+    conn.close()
+    return True, {
+        "id": new_id,
+        "status": "pending",
+        "message": "نظر و امتیاز شما با موفقیت ثبت شد و پس از تایید فروشنده در صفحه محصول نمایش داده می‌شود."
+    }
+
+
+def get_approved_product_reviews(store_id, product_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT id, customer_name, rating, comment, seller_reply, created_at
+        FROM product_reviews
+        WHERE store_id = ? AND product_id = ? AND status = 'approved'
+        ORDER BY id DESC
+    """, (store_id, int(product_id)))
+    rows = cur.fetchall()
+    conn.close()
+
+    distribution = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0}
+    total_score = 0
+    reviews = []
+
+    for r in rows:
+        rt = max(1, min(5, int(r["rating"] or 0)))
+        distribution[rt] += 1
+        total_score += rt
+        reviews.append({
+            "id": r["id"],
+            "customer_name": r["customer_name"],
+            "rating": rt,
+            "comment": r["comment"] or "",
+            "seller_reply": r["seller_reply"] or "",
+            "created_at": r["created_at"],
+            "created_at_jalali": iso_to_jalali(r["created_at"]),
+            "verified_purchase": True
+        })
+
+    count = len(reviews)
+    avg_rating = round(total_score / count, 1) if count > 0 else 0.0
+
+    return {
+        "product_id": int(product_id),
+        "avg_rating": avg_rating,
+        "review_count": count,
+        "distribution": distribution,
+        "reviews": reviews
+    }
+
+
+def get_store_reviews_admin(store_id, status_filter="all"):
+    conn = get_connection()
+    cur = conn.cursor()
+    params = [store_id]
+    sql = """
+        SELECT r.*,
+               COALESCE(p.name, 'محصول حذف‌شده #' || r.product_id) AS product_name
+        FROM product_reviews r
+        LEFT JOIN products p ON p.id = r.product_id AND p.store_id = r.store_id
+        WHERE r.store_id = ?
+    """
+    if status_filter in ("pending", "approved", "rejected"):
+        sql += " AND r.status = ?"
+        params.append(status_filter)
+    sql += " ORDER BY CASE r.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, r.id DESC"
+    cur.execute(sql, tuple(params))
+    rows = cur.fetchall()
+    conn.close()
+
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["created_at_jalali"] = iso_to_jalali(d.get("created_at", ""))
+        result.append(d)
+    return result
+
+
+def update_review_moderation(review_id, store_id, status, seller_reply=None):
+    valid_statuses = {"pending", "approved", "rejected"}
+    if status not in valid_statuses:
+        return False, "وضعیت نظر نامعتبر است."
+
+    conn = get_connection()
+    cur = conn.cursor()
+    if seller_reply is None:
+        cur.execute("""
+            UPDATE product_reviews
+            SET status = ?
+            WHERE id = ? AND store_id = ?
+        """, (status, int(review_id), store_id))
+    else:
+        cur.execute("""
+            UPDATE product_reviews
+            SET status = ?, seller_reply = ?
+            WHERE id = ? AND store_id = ?
+        """, (status, str(seller_reply).strip()[:1000], int(review_id), store_id))
+    updated = cur.rowcount > 0
+    conn.commit()
+    conn.close()
+    if not updated:
+        return False, "نظر مورد نظر یافت نشد."
+    return True, ""
+
+
+def delete_review(review_id, store_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "DELETE FROM product_reviews WHERE id = ? AND store_id = ?",
+        (int(review_id), store_id)
+    )
+    ok = cur.rowcount > 0
+    conn.commit()
+    conn.close()
+    return ok
 
 
 # --- Discount Codes Operations ---
