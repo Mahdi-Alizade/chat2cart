@@ -107,6 +107,25 @@ class FulfillmentUpdateRequest(BaseModel):
     tracking_code: Optional[str] = ""
 
 
+class VerifyOrderReviewRequest(BaseModel):
+    order_id: str
+    phone_number: str
+
+
+class SubmitReviewRequest(BaseModel):
+    order_id: str
+    phone_number: str
+    product_id: int
+    rating: int
+    comment: Optional[str] = ""
+    customer_name: Optional[str] = ""
+
+
+class ReviewModerationRequest(BaseModel):
+    status: str
+    seller_reply: Optional[str] = None
+
+
 @app.on_event("startup")
 def on_startup():
     database.init_db()
@@ -201,6 +220,65 @@ def track_store_order(store_slug: str, req: OrderTrackRequest):
         )
 
     return {"ok": True, "order": order_info}
+
+
+@app.get("/api/store/{store_slug}/products/{product_id}/reviews")
+def get_public_product_reviews(store_slug: str, product_id: int):
+    store = database.get_store_by_slug(store_slug)
+    if store is None:
+        raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
+
+    product = database.get_product_by_id(product_id, store_id=store["id"])
+    if product is None:
+        raise HTTPException(status_code=404, detail="محصول یافت نشد")
+
+    return database.get_approved_product_reviews(store_id=store["id"], product_id=product_id)
+
+
+@app.post("/api/store/{store_slug}/reviews/verify-order")
+def verify_order_for_review(store_slug: str, req: VerifyOrderReviewRequest):
+    store = database.get_store_by_slug(store_slug)
+    if store is None:
+        raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
+
+    clean_id_str = database.normalize_tracking_digits(req.order_id).replace("#", "")
+    if not clean_id_str.isdigit():
+        raise HTTPException(status_code=400, detail="لطفاً شماره سفارش را فقط به صورت عدد وارد کنید.")
+
+    ok, result = database.get_order_reviewable_items(
+        store_id=store["id"],
+        order_id=int(clean_id_str),
+        raw_phone=req.phone_number
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=str(result))
+
+    return {"ok": True, **result}
+
+
+@app.post("/api/store/{store_slug}/reviews")
+def submit_public_review(store_slug: str, req: SubmitReviewRequest):
+    store = database.get_store_by_slug(store_slug)
+    if store is None:
+        raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
+
+    clean_id_str = database.normalize_tracking_digits(req.order_id).replace("#", "")
+    if not clean_id_str.isdigit():
+        raise HTTPException(status_code=400, detail="لطفاً شماره سفارش را فقط به صورت عدد وارد کنید.")
+
+    ok, result = database.submit_product_review(
+        store_id=store["id"],
+        order_id=int(clean_id_str),
+        raw_phone=req.phone_number,
+        product_id=req.product_id,
+        rating=req.rating,
+        comment=req.comment or "",
+        customer_name=req.customer_name or ""
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=str(result))
+
+    return {"ok": True, **result}
 
 
 @app.post("/api/chat")
@@ -711,6 +789,39 @@ def api_admin_run_abandoned_reminders(seller_session: Optional[str] = Cookie(def
     store = get_authenticated_seller(seller_session)
     sent_count = cart_reminder.check_and_send_abandoned_reminders(target_store_id=store["id"])
     return {"ok": True, "sent_count": sent_count}
+
+
+@app.get("/api/admin/reviews")
+def api_admin_list_reviews(status: str = "all", seller_session: Optional[str] = Cookie(default=None)):
+    store = get_authenticated_seller(seller_session)
+    return {"reviews": database.get_store_reviews_admin(store_id=store["id"], status_filter=status)}
+
+
+@app.patch("/api/admin/reviews/{review_id}")
+def api_admin_moderate_review(
+    review_id: int,
+    req: ReviewModerationRequest,
+    seller_session: Optional[str] = Cookie(default=None)
+):
+    store = get_authenticated_seller(seller_session)
+    ok, msg = database.update_review_moderation(
+        review_id=review_id,
+        store_id=store["id"],
+        status=req.status,
+        seller_reply=req.seller_reply
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"ok": True}
+
+
+@app.delete("/api/admin/reviews/{review_id}")
+def api_admin_delete_review(review_id: int, seller_session: Optional[str] = Cookie(default=None)):
+    store = get_authenticated_seller(seller_session)
+    ok = database.delete_review(review_id=review_id, store_id=store["id"])
+    if not ok:
+        raise HTTPException(status_code=404, detail="نظر یافت نشد.")
+    return {"ok": True}
 
 
 # --- Super Admin Endpoints ---
