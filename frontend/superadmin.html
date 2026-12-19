@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>پنل مدیریت کل پلتفرم (Super Admin) | Chat2Cart</title>
+    <link rel="stylesheet" href="/static/css/superadmin.css">
+</head>
+<body>
+
+<div class="topbar">
+    <h1>پنل سوپرادمین پلتفرم Chat2Cart</h1>
+    <div class="topbar-links">
+        <a href="/admin">پنل فروشندگان</a>
+        <a href="/">صفحه فروشگاه</a>
+    </div>
+</div>
+
+<div id="superLoginSection" class="login-card">
+    <h2>ورود مدیر کل پلتفرم</h2>
+    <div class="form-group">
+        <label>رمز عبور سوپرادمین</label>
+        <input type="password" id="superPassword" placeholder="رمز عبور مدیر کل" onkeydown="if(event.key==='Enter') submitSuperLogin()">
+    </div>
+    <button class="btn btn-full" onclick="submitSuperLogin()">ورود به پنل کل</button>
+    <p id="superLoginError" class="error-msg"></p>
+</div>
+
+<div id="superDashboardSection" class="container hidden">
+    <div class="stats-grid">
+        <div class="stat-card">
+            <div class="stat-title">کل فروشگاه‌های ثبت‌شده</div>
+            <div class="stat-value" id="saTotalStores">0</div>
+        </div>
+        <div class="stat-card green">
+            <div class="stat-title">حجم کل تراکنش‌های موفق (GMV)</div>
+            <div class="stat-value" id="saTotalGmv">0 تومان</div>
+        </div>
+        <div class="stat-card purple">
+            <div class="stat-title">کل سفارش‌های پرداخت‌شده</div>
+            <div class="stat-value" id="saTotalOrders">0</div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header">
+            <h2>مدیریت فروشگاه‌ها، پلن اشتراک و سقف سفارش</h2>
+            <input type="text" id="storeFilterInput" class="filter-input" placeholder="جستجوی نام فروشگاه، ایمیل یا نامک..." oninput="renderStoresTable()">
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>شناسه</th>
+                        <th>نام فروشگاه و مالک</th>
+                        <th>آمار فروش</th>
+                        <th>وضعیت فعالیت</th>
+                        <th>نوع پلن</th>
+                        <th>سقف تعداد سفارش</th>
+                        <th>ذخیره تغییرات</th>
+                    </tr>
+                </thead>
+                <tbody id="storesTableBody"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script src="/static/js/superadmin.js"></script>
+</body>
+</html>
