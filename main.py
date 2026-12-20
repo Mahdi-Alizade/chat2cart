@@ -1,7 +1,15 @@
 import os
+import html
+import hmac
+import time
 import secrets
+import threading
+from collections import defaultdict
+from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import FastAPI, HTTPException, Cookie, UploadFile, File
+from urllib.parse import quote
+
+from fastapi import FastAPI, HTTPException, Cookie, UploadFile, File, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -15,13 +23,134 @@ import super_admin_panel
 import telegram_bot
 import cart_reminder
 
-app = FastAPI(title="Chat2Cart Multi-Tenant SaaS Platform")
 
-os.makedirs("frontend/uploads", exist_ok=True)
-app.mount("/static", StaticFiles(directory="frontend"), name="static")
+def _get_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
-SELLER_SESSION_TOKENS = {}
-SUPER_ADMIN_TOKENS = {}
+
+def _get_int_env(name: str, default: int, min_val: int = 1) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return max(min_val, int(raw.strip()))
+    except ValueError:
+        return default
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+UPLOADS_DIR = os.path.join(FRONTEND_DIR, "uploads")
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+
+COOKIE_SECURE = _get_bool_env("COOKIE_SECURE", False)
+DOCS_ENABLED = _get_bool_env("DOCS_ENABLED", True)
+SELLER_SESSION_TTL_HOURS = _get_int_env("SELLER_SESSION_TTL_HOURS", 168, min_val=1)
+SUPER_SESSION_TTL_HOURS = _get_int_env("SUPER_SESSION_TTL_HOURS", 12, min_val=1)
+MAX_UPLOAD_MB = _get_int_env("MAX_UPLOAD_MB", 5, min_val=1)
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 64 * 1024
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_BUCKETS = defaultdict(list)
+
+
+def get_client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def check_rate_limit(key: str, max_attempts: int, window_seconds: int):
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _RATE_LIMIT_LOCK:
+        hits = [t for t in _RATE_LIMIT_BUCKETS.get(key, []) if t > cutoff]
+        if len(hits) >= max_attempts:
+            _RATE_LIMIT_BUCKETS[key] = hits
+            raise HTTPException(
+                status_code=429,
+                detail="تعداد درخواست‌های شما بیش از حد مجاز است. لطفاً چند دقیقه دیگر دوباره تلاش کنید."
+            )
+        hits.append(now)
+        _RATE_LIMIT_BUCKETS[key] = hits
+        if len(_RATE_LIMIT_BUCKETS) > 5000:
+            stale_keys = [k for k, v in _RATE_LIMIT_BUCKETS.items() if not v or v[-1] <= cutoff]
+            for k in stale_keys:
+                _RATE_LIMIT_BUCKETS.pop(k, None)
+
+
+def detect_image_format(data: bytes) -> Optional[str]:
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def is_safe_image_url(raw_url: str) -> bool:
+    u = str(raw_url or "").strip()
+    if u == "":
+        return True
+    if u.startswith("/static/uploads/"):
+        return ".." not in u
+    lower_u = u.lower()
+    return lower_u.startswith("https://") or lower_u.startswith("http://")
+
+
+def set_auth_cookie(response: JSONResponse, key: str, value: str, max_age_seconds: int):
+    response.set_cookie(
+        key=key,
+        value=value,
+        max_age=max_age_seconds,
+        httponly=True,
+        samesite="lax",
+        secure=COOKIE_SECURE,
+        path="/"
+    )
+
+
+def clear_auth_cookie(response: JSONResponse, key: str):
+    response.delete_cookie(
+        key=key,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=COOKIE_SECURE
+    )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    database.init_db()
+    database.cleanup_expired_auth_sessions()
+    yield
+
+
+app = FastAPI(
+    title="Chat2Cart Multi-Tenant SaaS Platform",
+    docs_url="/docs" if DOCS_ENABLED else None,
+    redoc_url="/redoc" if DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if DOCS_ENABLED else None,
+    lifespan=lifespan
+)
+
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
 
 
 class ChatRequest(BaseModel):
@@ -126,31 +255,32 @@ class ReviewModerationRequest(BaseModel):
     seller_reply: Optional[str] = None
 
 
-@app.on_event("startup")
-def on_startup():
-    database.init_db()
-
-
 def get_authenticated_seller(session_token: Optional[str]):
-    if not session_token or session_token not in SELLER_SESSION_TOKENS:
-        raise HTTPException(status_code=401, detail="احراز هویت فروشنده انجام نشده است.")
-    store_id = SELLER_SESSION_TOKENS[session_token]
-    store = database.get_store_by_id(store_id)
+    sess = database.get_auth_session(session_token, expected_role="seller")
+    if sess is None or sess.get("store_id") is None:
+        raise HTTPException(status_code=401, detail="احراز هویت فروشنده انجام نشده یا نشست منقضی شده است.")
+
+    store = database.get_store_by_id(sess["store_id"])
     if store is None:
+        database.delete_auth_session(session_token)
         raise HTTPException(status_code=401, detail="فروشگاه یافت نشد.")
+    if not store.get("is_active"):
+        database.delete_auth_session(session_token)
+        raise HTTPException(status_code=403, detail="این فروشگاه توسط مدیر کل غیرفعال شده است.")
     return store
 
 
 def verify_super_admin(super_token: Optional[str]):
-    if not super_token or super_token not in SUPER_ADMIN_TOKENS:
-        raise HTTPException(status_code=401, detail="دسترسی سوپرادمین تایید نشد.")
+    sess = database.get_auth_session(super_token, expected_role="superadmin")
+    if sess is None:
+        raise HTTPException(status_code=401, detail="دسترسی سوپرادمین تایید نشد یا نشست منقضی شده است.")
 
 
 # --- Storefront & Public Endpoints ---
 
 @app.get("/", response_class=HTMLResponse)
 def serve_home_storefront():
-    index_path = os.path.join("frontend", "index.html")
+    index_path = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_path):
         with open(index_path, "r", encoding="utf-8") as f:
             return HTMLResponse(content=f.read())
@@ -165,7 +295,7 @@ def serve_specific_storefront(store_slug: str):
             content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:50px;'>فروشگاه مورد نظر یافت نشد یا غیرفعال است.</h3>",
             status_code=404
         )
-    index_path = os.path.join("frontend", "index.html")
+    index_path = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_path):
         with open(index_path, "r", encoding="utf-8") as f:
             return HTMLResponse(content=f.read())
@@ -174,7 +304,7 @@ def serve_specific_storefront(store_slug: str):
 
 @app.get("/api/stores")
 def list_public_stores():
-    return {"stores": database.get_all_active_stores()}
+    return {"stores": database.get_public_stores()}
 
 
 @app.get("/api/store/{store_slug}/info")
@@ -199,7 +329,9 @@ def get_store_public_info(store_slug: str):
 
 
 @app.post("/api/store/{store_slug}/track-order")
-def track_store_order(store_slug: str, req: OrderTrackRequest):
+def track_store_order(store_slug: str, req: OrderTrackRequest, request: Request):
+    check_rate_limit(f"track:{get_client_ip(request)}", max_attempts=20, window_seconds=300)
+
     store = database.get_store_by_slug(store_slug)
     if store is None:
         raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
@@ -236,7 +368,9 @@ def get_public_product_reviews(store_slug: str, product_id: int):
 
 
 @app.post("/api/store/{store_slug}/reviews/verify-order")
-def verify_order_for_review(store_slug: str, req: VerifyOrderReviewRequest):
+def verify_order_for_review(store_slug: str, req: VerifyOrderReviewRequest, request: Request):
+    check_rate_limit(f"rev_verify:{get_client_ip(request)}", max_attempts=15, window_seconds=300)
+
     store = database.get_store_by_slug(store_slug)
     if store is None:
         raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
@@ -257,7 +391,9 @@ def verify_order_for_review(store_slug: str, req: VerifyOrderReviewRequest):
 
 
 @app.post("/api/store/{store_slug}/reviews")
-def submit_public_review(store_slug: str, req: SubmitReviewRequest):
+def submit_public_review(store_slug: str, req: SubmitReviewRequest, request: Request):
+    check_rate_limit(f"rev_submit:{get_client_ip(request)}", max_attempts=10, window_seconds=300)
+
     store = database.get_store_by_slug(store_slug)
     if store is None:
         raise HTTPException(status_code=404, detail="فروشگاه یافت نشد")
@@ -282,14 +418,20 @@ def submit_public_review(store_slug: str, req: SubmitReviewRequest):
 
 
 @app.post("/api/chat")
-def handle_web_chat(req: ChatRequest):
+def handle_web_chat(req: ChatRequest, request: Request):
+    check_rate_limit(f"chat:{get_client_ip(request)}", max_attempts=40, window_seconds=60)
+
+    clean_msg = str(req.message or "").strip()
+    if clean_msg == "" or len(clean_msg) > 2000:
+        raise HTTPException(status_code=400, detail="متن پیام باید بین ۱ تا ۲۰۰۰ کاراکتر باشد.")
+
     store = database.get_store_by_slug(req.store_slug or "default")
     if store is None:
         raise HTTPException(status_code=404, detail="فروشگاه مورد نظر یافت نشد.")
 
     reply = sales_agent.process_customer_message(
         customer_id=req.customer_id,
-        user_message=req.message,
+        user_message=clean_msg,
         store_id=store["id"]
     )
     cart_items = database.get_customer_cart(store["id"], req.customer_id)
@@ -394,30 +536,45 @@ def sandbox_gateway_page(authority: str):
         )
 
     store = database.get_store_by_id(order["store_id"])
-    store_name = store["store_name"] if store is not None else "فروشگاه آنلاین"
+    if store is None or not bool(store.get("zarinpal_sandbox", 1)):
+        return HTMLResponse(
+            content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:40px;'>درگاه آزمایشی برای این فروشگاه غیرفعال است.</h3>",
+            status_code=403
+        )
+
+    if order["status"] == "paid":
+        return HTMLResponse(
+            content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:40px;color:#059669;'>این سفارش قبلاً پرداخت شده است.</h3>"
+        )
+
+    safe_store_name = html.escape(store.get("store_name", "فروشگاه آنلاین"))
+    safe_recipient = html.escape(order.get("recipient_name") or "-")
+    safe_phone = html.escape(order.get("phone_number") or "-")
     items = order.get("items") or database.get_order_items(order["id"])
 
     items_html = ""
     for idx, it in enumerate(items, start=1):
         meta = []
         if it.get("selected_color"):
-            meta.append(f"رنگ: {it['selected_color']}")
+            meta.append(f"رنگ: {html.escape(str(it['selected_color']))}")
         if it.get("selected_size"):
-            meta.append(f"سایز: {it['selected_size']}")
+            meta.append(f"سایز: {html.escape(str(it['selected_size']))}")
         meta_str = f" ({' | '.join(meta)})" if meta else ""
         items_html += (
             f"<div style='padding:4px 0;border-bottom:1px dashed #e2e8f0;'>"
-            f"{idx}. {it['product_name']}{meta_str} — {it['quantity']} عدد ({it['line_total']:,} تومان)"
+            f"{idx}. {html.escape(str(it['product_name']))}{meta_str} — "
+            f"{int(it['quantity'])} عدد ({int(it['line_total']):,} تومان)"
             f"</div>"
         )
 
     if items_html == "":
-        items_html = f"<div>سفارش #{order['id']} ({order['quantity']} عدد)</div>"
+        items_html = f"<div>سفارش #{int(order['id'])} ({int(order['quantity'])} عدد)</div>"
 
-    success_url = f"/payment/callback?Authority={authority}&Status=OK"
-    cancel_url = f"/payment/callback?Authority={authority}&Status=NOK"
+    encoded_auth = quote(authority, safe="")
+    success_url = f"/payment/callback?Authority={encoded_auth}&Status=OK"
+    cancel_url = f"/payment/callback?Authority={encoded_auth}&Status=NOK"
 
-    html = f"""
+    page_html = f"""
     <!DOCTYPE html>
     <html lang="fa" dir="rtl">
     <head>
@@ -440,14 +597,14 @@ def sandbox_gateway_page(authority: str):
     <body>
         <div class="card">
             <div style="text-align:center;"><span class="badge">محیط تست (Sandbox) زرین‌پال</span></div>
-            <h2>پرداخت اینترنتی — {store_name}</h2>
+            <h2>پرداخت اینترنتی — {safe_store_name}</h2>
             <div class="box">
-                <div><strong>شماره سفارش:</strong> #{order['id']}</div>
-                <div><strong>گیرنده:</strong> {order['recipient_name'] or '-'} ({order['phone_number'] or '-'})</div>
+                <div><strong>شماره سفارش:</strong> #{int(order['id'])}</div>
+                <div><strong>گیرنده:</strong> {safe_recipient} ({safe_phone})</div>
                 <div style="margin-top:8px;"><strong>اقلام سبد خرید:</strong></div>
                 {items_html}
             </div>
-            <div class="amount">مبلغ قابل پرداخت: {order['total_amount']:,} تومان</div>
+            <div class="amount">مبلغ قابل پرداخت: {int(order['total_amount']):,} تومان</div>
             <div class="btns">
                 <a class="ok" href="{success_url}">پرداخت موفق</a>
                 <a class="nok" href="{cancel_url}">انصراف از پرداخت</a>
@@ -456,7 +613,7 @@ def sandbox_gateway_page(authority: str):
     </body>
     </html>
     """
-    return HTMLResponse(content=html)
+    return HTMLResponse(content=page_html)
 
 
 @app.get("/payment/callback", response_class=HTMLResponse)
@@ -472,13 +629,14 @@ def payment_callback(Authority: str = "", Status: str = ""):
     merchant_id = store["zarinpal_merchant_id"] if store is not None else ""
     is_sandbox = bool(store["zarinpal_sandbox"]) if store is not None else True
     store_name = store["store_name"] if store is not None else "فروشگاه"
+    safe_store_name = html.escape(store_name)
 
     if Status != "OK":
         return HTMLResponse(
             content=f"""
             <div dir="rtl" style="font-family:Tahoma;max-width:460px;margin:60px auto;background:#fff1f2;border:1px solid #fecdd3;padding:24px;border-radius:12px;text-align:center;">
                 <h3 style="color:#be123c;margin-top:0;">پرداخت ناموفق یا لغو شد</h3>
-                <p style="color:#475569;font-size:14px;">سفارش #{order['id']} در «{store_name}» هنوز پرداخت نشده است.</p>
+                <p style="color:#475569;font-size:14px;">سفارش #{int(order['id'])} در «{safe_store_name}» هنوز پرداخت نشده است.</p>
             </div>
             """
         )
@@ -491,7 +649,10 @@ def payment_callback(Authority: str = "", Status: str = ""):
     )
 
     if verify_res.get("ok") is True:
-        ref_id = verify_res.get("ref_id", "")
+        ref_id = str(verify_res.get("ref_id", ""))
+        safe_ref_id = html.escape(ref_id)
+        was_already_paid = (order["status"] == "paid")
+
         database.mark_order_paid_and_reduce_stock(order["id"], ref_id)
         updated_order = database.get_order_by_id(order["id"])
 
@@ -506,45 +667,48 @@ def payment_callback(Authority: str = "", Status: str = ""):
             meta_str = f" ({' | '.join(meta)})" if meta else ""
             items_text_lines.append(f"{idx}. {it['product_name']}{meta_str} × {it['quantity']} عدد")
 
-        items_summary_block = "\n".join(items_text_lines) if items_text_lines else f"سفارش #{order['id']}"
+        items_summary_block = "\n".join(items_text_lines) if items_text_lines else f"سفارش #{int(order['id'])}"
+        safe_items_block = html.escape(items_summary_block)
 
-        if str(order["customer_id"]).startswith("tg_") and store is not None:
-            raw_chat_id = str(order["customer_id"]).replace("tg_", "", 1)
-            receipt_msg = (
-                f"پرداخت شما در «{store_name}» با موفقیت تایید شد!\n\n"
-                f"شماره سفارش: #{order['id']}\n"
-                f"کد پیگیری تراکنش: {ref_id}\n"
-                f"مبلغ پرداختی: {order['total_amount']:,} تومان\n\n"
-                f"اقلام سفارش:\n{items_summary_block}\n\n"
-                "سفارش شما در صف آماده‌سازی و ارسال قرار گرفت."
-            )
-            telegram_bot.send_telegram_message(
-                raw_chat_id,
-                receipt_msg,
-                bot_token=store["telegram_bot_token"]
-            )
+        if not was_already_paid:
+            if str(order["customer_id"]).startswith("tg_") and store is not None:
+                raw_chat_id = str(order["customer_id"]).replace("tg_", "", 1)
+                receipt_msg = (
+                    f"پرداخت شما در «{store_name}» با موفقیت تایید شد!\n\n"
+                    f"شماره سفارش: #{order['id']}\n"
+                    f"کد پیگیری تراکنش: {ref_id}\n"
+                    f"مبلغ پرداختی: {order['total_amount']:,} تومان\n\n"
+                    f"اقلام سفارش:\n{items_summary_block}\n\n"
+                    "سفارش شما در صف آماده‌سازی و ارسال قرار گرفت."
+                )
+                telegram_bot.send_telegram_message(
+                    raw_chat_id,
+                    receipt_msg,
+                    bot_token=store["telegram_bot_token"]
+                )
 
-        if store is not None:
-            telegram_bot.send_seller_order_alert(store, updated_order, event_type="paid")
+            if store is not None:
+                telegram_bot.send_seller_order_alert(store, updated_order, event_type="paid")
 
         return HTMLResponse(
             content=f"""
             <div dir="rtl" style="font-family:Tahoma;max-width:480px;margin:60px auto;background:#ecfdf5;border:1px solid #a7f3d0;padding:26px;border-radius:14px;text-align:center;">
                 <h2 style="color:#047857;margin-top:0;">پرداخت با موفقیت انجام شد!</h2>
-                <p style="color:#334155;font-size:14px;">فروشگاه: <strong>{store_name}</strong></p>
-                <p style="color:#334155;font-size:14px;">شماره سفارش: <strong>#{order['id']}</strong></p>
-                <p style="color:#334155;font-size:14px;">کد پیگیری بانکی: <strong>{ref_id}</strong></p>
-                <p style="color:#065f46;font-size:15px;font-weight:bold;">مبلغ پرداختی: {order['total_amount']:,} تومان</p>
-                <div style="background:#ffffff;border-radius:10px;padding:12px;margin-top:14px;text-align:right;font-size:13px;color:#334155;white-space:pre-line;">{items_summary_block}</div>
+                <p style="color:#334155;font-size:14px;">فروشگاه: <strong>{safe_store_name}</strong></p>
+                <p style="color:#334155;font-size:14px;">شماره سفارش: <strong>#{int(order['id'])}</strong></p>
+                <p style="color:#334155;font-size:14px;">کد پیگیری بانکی: <strong>{safe_ref_id}</strong></p>
+                <p style="color:#065f46;font-size:15px;font-weight:bold;">مبلغ پرداختی: {int(order['total_amount']):,} تومان</p>
+                <div style="background:#ffffff;border-radius:10px;padding:12px;margin-top:14px;text-align:right;font-size:13px;color:#334155;white-space:pre-line;">{safe_items_block}</div>
             </div>
             """
         )
 
+    safe_err = html.escape(str(verify_res.get("error", "تایید تراکنش ناموفق بود.")))
     return HTMLResponse(
         content=f"""
         <div dir="rtl" style="font-family:Tahoma;max-width:460px;margin:60px auto;background:#fff1f2;border:1px solid #fecdd3;padding:24px;border-radius:12px;text-align:center;">
             <h3 style="color:#be123c;margin-top:0;">خطا در تایید تراکنش</h3>
-            <p style="color:#475569;font-size:14px;">{verify_res.get('error', 'تایید تراکنش ناموفق بود.')}</p>
+            <p style="color:#475569;font-size:14px;">{safe_err}</p>
         </div>
         """,
         status_code=400
@@ -559,7 +723,9 @@ def seller_dashboard_page():
 
 
 @app.post("/api/auth/register")
-def api_register_store(req: RegisterStoreRequest):
+def api_register_store(req: RegisterStoreRequest, request: Request):
+    check_rate_limit(f"seller_reg:{get_client_ip(request)}", max_attempts=5, window_seconds=600)
+
     ok, result = database.register_store(
         store_name=req.store_name,
         raw_slug=req.slug,
@@ -573,32 +739,42 @@ def api_register_store(req: RegisterStoreRequest):
     if not ok:
         raise HTTPException(status_code=400, detail=str(result))
 
-    token = secrets.token_hex(24)
-    SELLER_SESSION_TOKENS[token] = result["id"]
+    token = database.create_auth_session(
+        role="seller",
+        store_id=result["id"],
+        ttl_hours=SELLER_SESSION_TTL_HOURS
+    )
     response = JSONResponse(content={"ok": True, "store_slug": result["slug"]})
-    response.set_cookie(key="seller_session", value=token, httponly=True, samesite="lax")
+    set_auth_cookie(response, "seller_session", token, SELLER_SESSION_TTL_HOURS * 3600)
     return response
 
 
 @app.post("/api/auth/login")
-def api_login_store(req: LoginStoreRequest):
+def api_login_store(req: LoginStoreRequest, request: Request):
+    check_rate_limit(f"seller_login:{get_client_ip(request)}", max_attempts=10, window_seconds=300)
+
     store = database.authenticate_store(req.email, req.password)
     if store is None:
         raise HTTPException(status_code=401, detail="ایمیل یا رمز عبور اشتباه است.")
+    if not store.get("is_active"):
+        raise HTTPException(status_code=403, detail="این فروشگاه توسط مدیر کل غیرفعال شده است.")
 
-    token = secrets.token_hex(24)
-    SELLER_SESSION_TOKENS[token] = store["id"]
+    token = database.create_auth_session(
+        role="seller",
+        store_id=store["id"],
+        ttl_hours=SELLER_SESSION_TTL_HOURS
+    )
     response = JSONResponse(content={"ok": True, "store_slug": store["slug"]})
-    response.set_cookie(key="seller_session", value=token, httponly=True, samesite="lax")
+    set_auth_cookie(response, "seller_session", token, SELLER_SESSION_TTL_HOURS * 3600)
     return response
 
 
 @app.post("/api/auth/logout")
 def api_logout_store(seller_session: Optional[str] = Cookie(default=None)):
-    if seller_session and seller_session in SELLER_SESSION_TOKENS:
-        del SELLER_SESSION_TOKENS[seller_session]
+    if seller_session:
+        database.delete_auth_session(seller_session)
     response = JSONResponse(content={"ok": True})
-    response.delete_cookie("seller_session")
+    clear_auth_cookie(response, "seller_session")
     return response
 
 
@@ -665,6 +841,8 @@ def api_admin_add_product(req: NewProductRequest, seller_session: Optional[str] 
         raise HTTPException(status_code=400, detail="قیمت محصول باید بزرگ‌تر از صفر باشد.")
     if req.stock < 0:
         raise HTTPException(status_code=400, detail="موجودی نمی‌تواند منفی باشد.")
+    if not is_safe_image_url(req.image_url or ""):
+        raise HTTPException(status_code=400, detail="آدرس تصویر محصول معتبر نیست.")
 
     new_id = database.add_product(
         name=req.name.strip(),
@@ -685,17 +863,44 @@ async def api_admin_upload_product_image(
     seller_session: Optional[str] = Cookie(default=None)
 ):
     store = get_authenticated_seller(seller_session)
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
-        raise HTTPException(status_code=400, detail="فرمت تصویر مجاز نیست (فقط jpg, png, webp).")
+    try:
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in ALLOWED_IMAGE_EXTS:
+            raise HTTPException(status_code=400, detail="فرمت تصویر مجاز نیست (فقط jpg, png, webp, gif).")
 
-    filename = f"store_{store['id']}_{secrets.token_hex(8)}{ext}"
-    save_path = os.path.join("frontend", "uploads", filename)
-    content = await file.read()
-    with open(save_path, "wb") as f:
-        f.write(content)
+        total_size = 0
+        chunks = []
+        while True:
+            chunk = await file.read(UPLOAD_CHUNK_SIZE)
+            if not chunk:
+                break
+            total_size += len(chunk)
+            if total_size > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"حجم تصویر نباید بیشتر از {MAX_UPLOAD_MB} مگابایت باشد."
+                )
+            chunks.append(chunk)
 
-    return {"ok": True, "image_url": f"/static/uploads/{filename}"}
+        if total_size == 0:
+            raise HTTPException(status_code=400, detail="فایل آپلودشده خالی است.")
+
+        content = b"".join(chunks)
+        detected_ext = detect_image_format(content)
+        if detected_ext is None:
+            raise HTTPException(
+                status_code=400,
+                detail="محتوای فایل یک تصویر معتبر نیست (فقط JPG, PNG, WEBP, GIF مجاز است)."
+            )
+
+        filename = f"store_{store['id']}_{secrets.token_hex(8)}{detected_ext}"
+        save_path = os.path.join(UPLOADS_DIR, filename)
+        with open(save_path, "wb") as f:
+            f.write(content)
+
+        return {"ok": True, "image_url": f"/static/uploads/{filename}"}
+    finally:
+        await file.close()
 
 
 @app.patch("/api/admin/products/{product_id}/stock")
@@ -832,15 +1037,39 @@ def super_admin_page():
 
 
 @app.post("/api/superadmin/login")
-def api_super_admin_login(req: SuperAdminLoginRequest):
-    expected_pwd = config.get_live_admin_password() or "admin1234"
-    if req.password != expected_pwd:
+def api_super_admin_login(req: SuperAdminLoginRequest, request: Request):
+    check_rate_limit(f"super_login:{get_client_ip(request)}", max_attempts=5, window_seconds=600)
+
+    expected_pwd = str(config.get_live_admin_password() or "").strip()
+    if expected_pwd == "" or expected_pwd.lower().startswith("your_"):
+        raise HTTPException(
+            status_code=503,
+            detail="رمز عبور سوپرادمین در فایل .env (متغیر ADMIN_PASSWORD) تنظیم نشده است."
+        )
+
+    is_match = hmac.compare_digest(
+        str(req.password or "").encode("utf-8"),
+        expected_pwd.encode("utf-8")
+    )
+    if not is_match:
         raise HTTPException(status_code=401, detail="رمز عبور سوپرادمین اشتباه است.")
 
-    token = secrets.token_hex(24)
-    SUPER_ADMIN_TOKENS[token] = True
+    token = database.create_auth_session(
+        role="superadmin",
+        store_id=None,
+        ttl_hours=SUPER_SESSION_TTL_HOURS
+    )
     response = JSONResponse(content={"ok": True})
-    response.set_cookie(key="super_token", value=token, httponly=True, samesite="lax")
+    set_auth_cookie(response, "super_token", token, SUPER_SESSION_TTL_HOURS * 3600)
+    return response
+
+
+@app.post("/api/superadmin/logout")
+def api_super_admin_logout(super_token: Optional[str] = Cookie(default=None)):
+    if super_token:
+        database.delete_auth_session(super_token)
+    response = JSONResponse(content={"ok": True})
+    clear_auth_cookie(response, "super_token")
     return response
 
 
