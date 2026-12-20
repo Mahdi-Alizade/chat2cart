@@ -2,7 +2,10 @@ import os
 import html
 import hmac
 import time
+import asyncio
+import logging
 import secrets
+import datetime
 import threading
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -54,6 +57,13 @@ MAX_UPLOAD_MB = _get_int_env("MAX_UPLOAD_MB", 5, min_val=1)
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 UPLOAD_CHUNK_SIZE = 64 * 1024
 ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+
+AUTO_REMINDER_ENABLED = _get_bool_env("AUTO_REMINDER_ENABLED", True)
+REMINDER_INTERVAL_SECONDS = _get_int_env("REMINDER_INTERVAL_SECONDS", 300, min_val=30)
+REMINDER_INITIAL_DELAY_SECONDS = _get_int_env("REMINDER_INITIAL_DELAY_SECONDS", 20, min_val=0)
+REMINDER_MAX_AGE_HOURS = _get_int_env("REMINDER_MAX_AGE_HOURS", 72, min_val=1)
+
+reminder_logger = logging.getLogger("chat2cart.reminders")
 
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS = defaultdict(list)
@@ -126,11 +136,94 @@ def clear_auth_cookie(response: JSONResponse, key: str):
     )
 
 
+async def _abandoned_cart_scheduler_loop(app: FastAPI, stop_event: asyncio.Event):
+    status = app.state.reminder_status
+    reminder_logger.info(
+        "Abandoned cart scheduler started (interval=%ss, initial_delay=%ss, max_age=%sh).",
+        REMINDER_INTERVAL_SECONDS,
+        REMINDER_INITIAL_DELAY_SECONDS,
+        REMINDER_MAX_AGE_HOURS,
+    )
+
+    if REMINDER_INITIAL_DELAY_SECONDS > 0:
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=REMINDER_INITIAL_DELAY_SECONDS)
+            reminder_logger.info("Abandoned cart scheduler stopped during startup delay.")
+            return
+        except asyncio.TimeoutError:
+            pass
+
+    while not stop_event.is_set():
+        status["is_running"] = True
+        try:
+            sent = await asyncio.to_thread(
+                cart_reminder.check_and_send_abandoned_reminders,
+                target_store_id=None,
+                max_age_hours=REMINDER_MAX_AGE_HOURS,
+                wait_for_lock=False,
+                should_stop=stop_event.is_set,
+                ignore_backoff=False,
+            )
+            status["last_run_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            status["last_sent_count"] = sent
+            status["total_sent_count"] += sent
+            status["last_error"] = ""
+            if sent > 0:
+                reminder_logger.info("Sent %s abandoned cart reminder(s).", sent)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            status["last_run_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            status["last_error"] = str(exc)
+            reminder_logger.exception("Error in abandoned cart scheduler: %s", exc)
+        finally:
+            status["is_running"] = False
+
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=REMINDER_INTERVAL_SECONDS)
+            break
+        except asyncio.TimeoutError:
+            pass
+
+    reminder_logger.info("Abandoned cart scheduler stopped cleanly.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     database.init_db()
     database.cleanup_expired_auth_sessions()
-    yield
+
+    app.state.reminder_status = {
+        "enabled": AUTO_REMINDER_ENABLED,
+        "interval_seconds": REMINDER_INTERVAL_SECONDS,
+        "max_age_hours": REMINDER_MAX_AGE_HOURS,
+        "is_running": False,
+        "last_run_at": None,
+        "last_sent_count": 0,
+        "total_sent_count": 0,
+        "last_error": "",
+    }
+
+    stop_event = asyncio.Event()
+    reminder_task = None
+    if AUTO_REMINDER_ENABLED:
+        reminder_task = asyncio.create_task(_abandoned_cart_scheduler_loop(app, stop_event))
+    else:
+        reminder_logger.info("Abandoned cart scheduler is disabled (AUTO_REMINDER_ENABLED=false).")
+
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if reminder_task is not None:
+            try:
+                await asyncio.wait_for(reminder_task, timeout=15.0)
+            except asyncio.TimeoutError:
+                reminder_task.cancel()
+                try:
+                    await reminder_task
+                except asyncio.CancelledError:
+                    pass
 
 
 app = FastAPI(
@@ -992,7 +1085,16 @@ def api_admin_get_chat_thread(customer_id: str, seller_session: Optional[str] = 
 @app.post("/api/admin/run-abandoned-reminders")
 def api_admin_run_abandoned_reminders(seller_session: Optional[str] = Cookie(default=None)):
     store = get_authenticated_seller(seller_session)
-    sent_count = cart_reminder.check_and_send_abandoned_reminders(target_store_id=store["id"])
+    try:
+        sent_count = cart_reminder.check_and_send_abandoned_reminders(
+            target_store_id=store["id"],
+            max_age_hours=REMINDER_MAX_AGE_HOURS,
+            wait_for_lock=True,
+            lock_timeout=15.0,
+            ignore_backoff=True,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     return {"ok": True, "sent_count": sent_count}
 
 
@@ -1095,3 +1197,13 @@ def api_super_admin_update_store(
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     return {"ok": True}
+
+
+@app.get("/api/superadmin/reminders/status")
+def api_super_admin_reminders_status(
+    request: Request,
+    super_token: Optional[str] = Cookie(default=None),
+):
+    verify_super_admin(super_token)
+    status = getattr(request.app.state, "reminder_status", {"enabled": False})
+    return {"ok": True, **status}
