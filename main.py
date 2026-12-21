@@ -1,8 +1,10 @@
 import os
+import re
 import html
 import hmac
 import time
 import asyncio
+import hashlib
 import logging
 import secrets
 import datetime
@@ -46,6 +48,7 @@ def _get_int_env(name: str, default: int, min_val: int = 1) -> int:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+FRONTEND_REAL_DIR = os.path.realpath(FRONTEND_DIR)
 UPLOADS_DIR = os.path.join(FRONTEND_DIR, "uploads")
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 
@@ -67,6 +70,69 @@ reminder_logger = logging.getLogger("chat2cart.reminders")
 
 _RATE_LIMIT_LOCK = threading.Lock()
 _RATE_LIMIT_BUCKETS = defaultdict(list)
+
+_ASSET_REF_PATTERN = re.compile(r'(/static/[^"\'\s?#>]+\.(?:css|js))(?:\?[^"\'\s#>]*)?')
+_ASSET_HASH_CACHE = {}
+_ASSET_HASH_LOCK = threading.Lock()
+
+
+def get_static_asset_version(static_url_path: str) -> Optional[str]:
+    rel_path = static_url_path[len("/static/"):].lstrip("/")
+    if not rel_path or ".." in rel_path.split("/"):
+        return None
+
+    candidate_path = os.path.realpath(os.path.join(FRONTEND_REAL_DIR, *rel_path.split("/")))
+    try:
+        if os.path.commonpath([FRONTEND_REAL_DIR, candidate_path]) != FRONTEND_REAL_DIR:
+            return None
+    except ValueError:
+        return None
+
+    if not os.path.isfile(candidate_path):
+        return None
+
+    try:
+        st = os.stat(candidate_path)
+    except OSError:
+        return None
+
+    cache_sig = (st.st_mtime_ns, st.st_size)
+    with _ASSET_HASH_LOCK:
+        cached = _ASSET_HASH_CACHE.get(candidate_path)
+        if cached is not None and cached[0] == cache_sig:
+            return cached[1]
+
+    hasher = hashlib.sha256()
+    try:
+        with open(candidate_path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                hasher.update(chunk)
+    except OSError:
+        return None
+
+    short_hash = hasher.hexdigest()[:10]
+    with _ASSET_HASH_LOCK:
+        _ASSET_HASH_CACHE[candidate_path] = (cache_sig, short_hash)
+    return short_hash
+
+
+def inject_asset_versions(html_content: str) -> str:
+    def _replace(match: re.Match) -> str:
+        asset_path = match.group(1)
+        version = get_static_asset_version(asset_path)
+        if not version:
+            return match.group(0)
+        return f"{asset_path}?v={version}"
+
+    return _ASSET_REF_PATTERN.sub(_replace, html_content)
+
+
+def render_versioned_html(html_content: str, status_code: int = 200) -> HTMLResponse:
+    return HTMLResponse(
+        content=inject_asset_versions(html_content),
+        status_code=status_code,
+        headers={"Cache-Control": "no-cache"}
+    )
 
 
 def get_client_ip(request: Request) -> str:
@@ -243,6 +309,18 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+    path = request.url.path
+    if response.status_code == 200 and path.startswith("/static/"):
+        lower_path = path.lower()
+        if lower_path.endswith((".css", ".js")):
+            if request.query_params.get("v"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "no-cache"
+        elif lower_path.startswith("/static/uploads/"):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+
     return response
 
 
@@ -376,7 +454,7 @@ def serve_home_storefront():
     index_path = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_path):
         with open(index_path, "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
+            return render_versioned_html(f.read())
     return HTMLResponse(content="<h3>فایل frontend/index.html یافت نشد.</h3>", status_code=404)
 
 
@@ -391,7 +469,7 @@ def serve_specific_storefront(store_slug: str):
     index_path = os.path.join(FRONTEND_DIR, "index.html")
     if os.path.exists(index_path):
         with open(index_path, "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
+            return render_versioned_html(f.read())
     return HTMLResponse(content="<h3>فایل frontend/index.html یافت نشد.</h3>", status_code=404)
 
 
@@ -812,7 +890,7 @@ def payment_callback(Authority: str = "", Status: str = ""):
 
 @app.get("/admin", response_class=HTMLResponse)
 def seller_dashboard_page():
-    return HTMLResponse(content=admin_panel.get_admin_html())
+    return render_versioned_html(admin_panel.get_admin_html())
 
 
 @app.post("/api/auth/register")
@@ -1135,7 +1213,7 @@ def api_admin_delete_review(review_id: int, seller_session: Optional[str] = Cook
 
 @app.get("/superadmin", response_class=HTMLResponse)
 def super_admin_page():
-    return HTMLResponse(content=super_admin_panel.get_super_admin_html())
+    return render_versioned_html(super_admin_panel.get_super_admin_html())
 
 
 @app.post("/api/superadmin/login")
