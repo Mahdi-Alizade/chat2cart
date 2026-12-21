@@ -1,14 +1,53 @@
 import os
 import re
 import hmac
+import time
+import random
+import logging
 import sqlite3
 import hashlib
 import secrets
 import datetime
+from contextlib import contextmanager
+
 import config
 
-DB_FILE = getattr(config, "DB_PATH", "chat2cart.db")
+
+def _get_int_env(name: str, default: int, min_val: int = 1) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return max(min_val, int(raw.strip()))
+    except ValueError:
+        return default
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolve_db_path() -> str:
+    raw = str(getattr(config, "DB_PATH", "chat2cart.db") or "chat2cart.db").strip()
+    if raw == ":memory:" or os.path.isabs(raw):
+        return raw
+    return os.path.abspath(os.path.join(BASE_DIR, raw))
+
+
+DB_FILE = _resolve_db_path()
 PBKDF2_ITERATIONS = 310_000
+DB_BUSY_TIMEOUT_MS = _get_int_env("DB_BUSY_TIMEOUT_MS", 15000, min_val=1000)
+DB_WRITE_RETRIES = _get_int_env("DB_WRITE_RETRIES", 4, min_val=0)
+DB_WAL_AUTOCHECKPOINT = _get_int_env("DB_WAL_AUTOCHECKPOINT", 1000, min_val=100)
+
+logger = logging.getLogger("chat2cart.db")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(
+        logging.Formatter("[%(asctime)s] [%(levelname)s] %(name)s: %(message)s")
+    )
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
 
 
 def _utc_now():
@@ -19,12 +58,84 @@ def _utc_now_iso():
     return _utc_now().isoformat()
 
 
-def get_connection():
-    conn = sqlite3.connect(DB_FILE, timeout=15.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+def _is_locked_error(exc: sqlite3.OperationalError) -> bool:
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def _retry_sleep(attempt: int):
+    delay = min(1.0, 0.05 * (2 ** attempt) + random.uniform(0.0, 0.05))
+    time.sleep(delay)
+
+
+def get_connection(isolation_level=""):
+    conn = sqlite3.connect(
+        DB_FILE,
+        timeout=DB_BUSY_TIMEOUT_MS / 1000.0,
+        isolation_level=isolation_level,
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {int(DB_BUSY_TIMEOUT_MS)}")
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        return conn
+    except Exception:
+        conn.close()
+        raise
+
+
+@contextmanager
+def write_transaction(max_retries=None):
+    retries = DB_WRITE_RETRIES if max_retries is None else max(0, int(max_retries))
+    attempt = 0
+
+    while True:
+        conn = get_connection(isolation_level=None)
+        started = False
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            started = True
+        except sqlite3.OperationalError as exc:
+            conn.close()
+            if _is_locked_error(exc) and attempt < retries:
+                attempt += 1
+                _retry_sleep(attempt)
+                continue
+            raise
+
+        try:
+            yield conn
+            if conn.in_transaction:
+                conn.execute("COMMIT")
+            return
+        except Exception:
+            if started and conn.in_transaction:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            raise
+        finally:
+            conn.close()
+
+
+def get_db_status():
+    conn = get_connection()
+    try:
+        return {
+            "db_path": DB_FILE,
+            "journal_mode": conn.execute("PRAGMA journal_mode").fetchone()[0],
+            "synchronous": conn.execute("PRAGMA synchronous").fetchone()[0],
+            "busy_timeout_ms": conn.execute("PRAGMA busy_timeout").fetchone()[0],
+            "foreign_keys": conn.execute("PRAGMA foreign_keys").fetchone()[0],
+            "wal_autocheckpoint": conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0],
+            "page_size": conn.execute("PRAGMA page_size").fetchone()[0],
+            "page_count": conn.execute("PRAGMA page_count").fetchone()[0],
+        }
+    finally:
+        conn.close()
 
 
 def _legacy_hash_password(password):
@@ -161,14 +272,41 @@ def iso_to_jalali(iso_str):
         return ""
 
 
-def init_db():
-    conn = get_connection()
-    try:
-        try:
-            conn.execute("PRAGMA journal_mode = WAL")
-        except sqlite3.Error:
-            pass
+def _enable_wal_mode():
+    if DB_FILE == ":memory:":
+        return
 
+    for attempt in range(1, 6):
+        conn = get_connection(isolation_level=None)
+        try:
+            row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+            mode = str(row[0]).lower() if row else ""
+            if mode != "wal":
+                logger.warning("SQLite journal_mode is '%s' instead of 'wal' for %s.", mode, DB_FILE)
+            conn.execute(f"PRAGMA wal_autocheckpoint = {int(DB_WAL_AUTOCHECKPOINT)}")
+            return
+        except sqlite3.OperationalError as exc:
+            if _is_locked_error(exc) and attempt < 5:
+                _retry_sleep(attempt)
+                continue
+            logger.warning("Could not enable WAL mode on %s: %s", DB_FILE, exc)
+            return
+        except sqlite3.Error as exc:
+            logger.warning("Could not enable WAL mode on %s: %s", DB_FILE, exc)
+            return
+        finally:
+            conn.close()
+
+
+def init_db():
+    if DB_FILE != ":memory:":
+        parent_dir = os.path.dirname(DB_FILE)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+
+    _enable_wal_mode()
+
+    with write_transaction(max_retries=5) as conn:
         cur = conn.cursor()
 
         cur.execute("""
@@ -203,11 +341,6 @@ def init_db():
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL
             )
-        """)
-
-        cur.execute("""
-            CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at
-            ON auth_sessions (expires_at)
         """)
 
         cur.execute("""
@@ -346,9 +479,54 @@ def init_db():
             )
         """)
 
+        # Indexes for concurrent web requests, bot polling, and reminder scheduler
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at
+            ON auth_sessions (expires_at)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_products_store_id
+            ON products (store_id, id DESC)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_cart_items_store_customer
+            ON cart_items (store_id, customer_id)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_store_created
+            ON orders (store_id, created_at)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_abandoned
+            ON orders (store_id, status, reminder_sent, created_at)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_authority
+            ON orders (authority)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_orders_store_customer
+            ON orders (store_id, customer_id, id DESC)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_order_items_order_id
+            ON order_items (order_id)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_store_customer
+            ON chat_messages (store_id, customer_id, id DESC)
+        """)
         cur.execute("""
             CREATE INDEX IF NOT EXISTS idx_reviews_store_product_status
             ON product_reviews (store_id, product_id, status)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_reviews_store_order
+            ON product_reviews (store_id, order_id)
+        """)
+        cur.execute("""
+            CREATE INDEX IF NOT EXISTS idx_reviews_store_status
+            ON product_reviews (store_id, status, id DESC)
         """)
 
         # Seed default store only on a fresh empty database
@@ -391,21 +569,13 @@ def init_db():
                 now_iso
             ))
 
-        conn.commit()
-    finally:
-        conn.close()
-
 
 # --- Persistent Auth Session Operations ---
 
 def cleanup_expired_auth_sessions():
     now_iso = _utc_now_iso()
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         conn.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now_iso,))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def create_auth_session(role, store_id=None, ttl_hours=168):
@@ -414,16 +584,12 @@ def create_auth_session(role, store_id=None, ttl_hours=168):
     raw_token = secrets.token_urlsafe(32)
     token_hash = hash_session_token(raw_token)
 
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         conn.execute("DELETE FROM auth_sessions WHERE expires_at <= ?", (now_dt.isoformat(),))
         conn.execute("""
             INSERT INTO auth_sessions (token_hash, role, store_id, created_at, expires_at)
             VALUES (?, ?, ?, ?, ?)
         """, (token_hash, str(role), store_id, now_dt.isoformat(), expires_dt.isoformat()))
-        conn.commit()
-    finally:
-        conn.close()
 
     return raw_token
 
@@ -442,39 +608,32 @@ def get_auth_session(raw_token, expected_role):
             (token_hash, str(expected_role))
         )
         row = cur.fetchone()
-        if row is None:
-            return None
-        if row["expires_at"] <= now_iso:
-            conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
-            conn.commit()
-            return None
-        return dict(row)
     finally:
         conn.close()
+
+    if row is None:
+        return None
+    if row["expires_at"] <= now_iso:
+        with write_transaction() as wconn:
+            wconn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
+        return None
+    return dict(row)
 
 
 def delete_auth_session(raw_token):
     if not raw_token:
         return
     token_hash = hash_session_token(raw_token)
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?", (token_hash,))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def revoke_store_sessions(store_id):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         conn.execute(
             "DELETE FROM auth_sessions WHERE role = 'seller' AND store_id = ?",
             (int(store_id),)
         )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # --- Store & Auth Operations ---
@@ -506,37 +665,33 @@ def register_store(
     api_token = secrets.token_hex(20)
     pwd_hash = hash_password(password)
 
-    conn = get_connection()
     try:
-        cur = conn.cursor()
-        cur.execute("SELECT id FROM stores WHERE slug = ? OR email = ?", (clean_slug, clean_email))
-        if cur.fetchone() is not None:
-            return False, "این ایمیل یا نامک فروشگاه قبلاً ثبت شده است."
+        with write_transaction() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM stores WHERE slug = ? OR email = ?", (clean_slug, clean_email))
+            if cur.fetchone() is not None:
+                return False, "این ایمیل یا نامک فروشگاه قبلاً ثبت شده است."
 
-        cur.execute("""
-            INSERT INTO stores (
-                store_name, slug, owner_name, email, password_hash, api_token,
-                telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            clean_name,
-            clean_slug,
-            str(owner_name or "").strip(),
-            clean_email,
-            pwd_hash,
-            api_token,
-            str(telegram_bot_token or "").strip(),
-            str(zarinpal_merchant_id or "").strip(),
-            1 if zarinpal_sandbox else 0,
-            now_iso
-        ))
-        new_id = cur.lastrowid
-        conn.commit()
+            cur.execute("""
+                INSERT INTO stores (
+                    store_name, slug, owner_name, email, password_hash, api_token,
+                    telegram_bot_token, zarinpal_merchant_id, zarinpal_sandbox, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                clean_name,
+                clean_slug,
+                str(owner_name or "").strip(),
+                clean_email,
+                pwd_hash,
+                api_token,
+                str(telegram_bot_token or "").strip(),
+                str(zarinpal_merchant_id or "").strip(),
+                1 if zarinpal_sandbox else 0,
+                now_iso
+            ))
+            new_id = cur.lastrowid
     except sqlite3.IntegrityError:
-        conn.rollback()
         return False, "این ایمیل یا نامک فروشگاه قبلاً ثبت شده است."
-    finally:
-        conn.close()
 
     return True, {"id": new_id, "slug": clean_slug, "store_name": clean_name}
 
@@ -551,26 +706,27 @@ def authenticate_store(email, password):
         cur = conn.cursor()
         cur.execute("SELECT * FROM stores WHERE email = ?", (clean_email,))
         row = cur.fetchone()
-        if row is None:
-            return None
+    finally:
+        conn.close()
 
-        is_valid, needs_rehash = verify_password(password, row["password_hash"])
-        if not is_valid:
-            return None
+    if row is None:
+        return None
 
-        store_dict = dict(row)
-        if needs_rehash:
-            new_hash = hash_password(password)
-            conn.execute(
+    store_dict = dict(row)
+    is_valid, needs_rehash = verify_password(password, store_dict["password_hash"])
+    if not is_valid:
+        return None
+
+    if needs_rehash:
+        new_hash = hash_password(password)
+        with write_transaction() as wconn:
+            wconn.execute(
                 "UPDATE stores SET password_hash = ? WHERE id = ?",
                 (new_hash, store_dict["id"])
             )
-            conn.commit()
-            store_dict["password_hash"] = new_hash
+        store_dict["password_hash"] = new_hash
 
-        return store_dict
-    finally:
-        conn.close()
+    return store_dict
 
 
 def get_store_by_id(store_id):
@@ -610,6 +766,20 @@ def get_all_active_stores():
         conn.close()
 
 
+def get_all_stores_internal():
+    """
+    Internal use only (e.g., telegram_bot worker synchronization).
+    Returns all stores including inactive ones so workers can stop cleanly.
+    """
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM stores ORDER BY id ASC")
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
 def get_public_stores():
     conn = get_connection()
     try:
@@ -638,8 +808,7 @@ def update_store_settings(
     free_shipping_threshold=0,
     owner_telegram_chat_id=""
 ):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute("""
             UPDATE stores
@@ -665,27 +834,24 @@ def update_store_settings(
             str(owner_telegram_chat_id or "").strip(),
             store_id
         ))
-        updated = cur.rowcount > 0
-        conn.commit()
-        return updated
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 def check_store_can_accept_order(store_id):
-    store = get_store_by_id(store_id)
-    if store is None or not store["is_active"]:
-        return False, "این فروشگاه در حال حاضر غیرفعال است."
-
     conn = get_connection()
     try:
         cur = conn.cursor()
+        cur.execute("SELECT is_active, max_orders_limit FROM stores WHERE id = ?", (store_id,))
+        store = cur.fetchone()
+        if store is None or not store["is_active"]:
+            return False, "این فروشگاه در حال حاضر غیرفعال است."
+
         cur.execute("SELECT COUNT(*) AS cnt FROM orders WHERE store_id = ?", (store_id,))
         total_orders = cur.fetchone()["cnt"]
     finally:
         conn.close()
 
-    limit = store.get("max_orders_limit", 100) or 100
+    limit = store["max_orders_limit"] or 100
     if total_orders >= limit:
         return False, "سقف ثبت سفارش پلن فعلی این فروشگاه تکمیل شده است."
     return True, ""
@@ -719,9 +885,9 @@ def enrich_product_row(row, rating_stats=None):
 
 
 def get_all_products(store_id=1):
-    stats_map = get_product_rating_stats_map(store_id=store_id)
     conn = get_connection()
     try:
+        stats_map = get_product_rating_stats_map(store_id=store_id, conn=conn)
         cur = conn.cursor()
         cur.execute("SELECT * FROM products WHERE store_id = ? ORDER BY id DESC", (store_id,))
         return [enrich_product_row(r, stats_map.get(r["id"])) for r in cur.fetchall()]
@@ -730,58 +896,45 @@ def get_all_products(store_id=1):
 
 
 def get_product_by_id(product_id, store_id=1):
-    stats_map = get_product_rating_stats_map(store_id=store_id, product_id=product_id)
     conn = get_connection()
     try:
         cur = conn.cursor()
         cur.execute("SELECT * FROM products WHERE id = ? AND store_id = ?", (product_id, store_id))
         row = cur.fetchone()
-        return enrich_product_row(row, stats_map.get(product_id)) if row is not None else None
+        if row is None:
+            return None
+        stats_map = get_product_rating_stats_map(store_id=store_id, product_id=product_id, conn=conn)
+        return enrich_product_row(row, stats_map.get(product_id))
     finally:
         conn.close()
 
 
 def add_product(name, price, stock, description="", colors="", sizes="", store_id=1, image_url=""):
-    conn = get_connection()
-    try:
+    now_iso = _utc_now_iso()
+    with write_transaction() as conn:
         cur = conn.cursor()
-        now_iso = _utc_now_iso()
         cur.execute("""
             INSERT INTO products (store_id, name, price, stock, description, colors, sizes, image_url, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (store_id, name, int(price), int(stock), description, colors, sizes, image_url, now_iso))
-        new_id = cur.lastrowid
-        conn.commit()
-        return new_id
-    finally:
-        conn.close()
+        return cur.lastrowid
 
 
 def update_product_stock(product_id, new_stock, store_id=1):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute(
             "UPDATE products SET stock = ? WHERE id = ? AND store_id = ?",
             (int(new_stock), product_id, store_id)
         )
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 def delete_product(product_id, store_id=1):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM products WHERE id = ? AND store_id = ?", (product_id, store_id))
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 # --- Multi-Item Shopping Cart Operations ---
@@ -791,18 +944,21 @@ def add_item_to_cart(store_id, customer_id, product_id, quantity=1, selected_col
     if qty <= 0:
         return False, "تعداد کالا باید حداقل ۱ عدد باشد."
 
-    product = get_product_by_id(product_id, store_id=store_id)
-    if product is None:
-        return False, "محصول مورد نظر در فروشگاه یافت نشد."
-    if product["stock"] <= 0:
-        return False, f"متاسفانه موجودی «{product['name']}» به اتمام رسیده است."
-
     clean_color = str(selected_color or "").strip()
     clean_size = str(selected_size or "").strip()
 
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
+        cur.execute(
+            "SELECT id, name, stock FROM products WHERE id = ? AND store_id = ?",
+            (product_id, store_id)
+        )
+        product = cur.fetchone()
+        if product is None:
+            return False, "محصول مورد نظر در فروشگاه یافت نشد."
+        if product["stock"] <= 0:
+            return False, f"متاسفانه موجودی «{product['name']}» به اتمام رسیده است."
+
         cur.execute("""
             SELECT id, quantity FROM cart_items
             WHERE store_id = ? AND customer_id = ? AND product_id = ?
@@ -827,10 +983,7 @@ def add_item_to_cart(store_id, customer_id, product_id, quantity=1, selected_col
             """, (store_id, str(customer_id), product_id, qty, clean_color, clean_size, now_iso))
             cart_item_id = cur.lastrowid
 
-        conn.commit()
         return True, cart_item_id
-    finally:
-        conn.close()
 
 
 def get_customer_cart(store_id, customer_id):
@@ -859,47 +1012,37 @@ def get_customer_cart(store_id, customer_id):
 
 
 def remove_cart_item(store_id, customer_id, cart_item_id):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute(
             "DELETE FROM cart_items WHERE id = ? AND store_id = ? AND customer_id = ?",
             (cart_item_id, store_id, str(customer_id))
         )
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 def clear_customer_cart(store_id, customer_id):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         conn.execute(
             "DELETE FROM cart_items WHERE store_id = ? AND customer_id = ?",
             (store_id, str(customer_id))
         )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 # --- Checkout Session Operations ---
 
 def start_checkout_session(customer_id, product_id, quantity=1, initial_step="ask_color", store_id=1):
-    conn = get_connection()
-    try:
-        now_iso = _utc_now_iso()
-        conn.execute("DELETE FROM checkout_sessions WHERE store_id = ? AND customer_id = ?", (store_id, str(customer_id)))
+    now_iso = _utc_now_iso()
+    with write_transaction() as conn:
+        conn.execute(
+            "DELETE FROM checkout_sessions WHERE store_id = ? AND customer_id = ?",
+            (store_id, str(customer_id))
+        )
         conn.execute("""
             INSERT INTO checkout_sessions (
                 store_id, customer_id, product_id, quantity, step, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?)
         """, (store_id, str(customer_id), int(product_id), int(quantity), initial_step, now_iso))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def get_checkout_session(customer_id, store_id=1):
@@ -925,26 +1068,20 @@ def update_checkout_step(customer_id, next_step, field_name, field_value, store_
     if field_name not in allowed_fields:
         return False
 
-    conn = get_connection()
-    try:
+    now_iso = _utc_now_iso()
+    with write_transaction() as conn:
         cur = conn.cursor()
-        now_iso = _utc_now_iso()
         sql = f"UPDATE checkout_sessions SET step = ?, {field_name} = ?, updated_at = ? WHERE store_id = ? AND customer_id = ?"
         cur.execute(sql, (next_step, field_value, now_iso, store_id, str(customer_id)))
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 def clear_checkout_session(customer_id, store_id=1):
-    conn = get_connection()
-    try:
-        conn.execute("DELETE FROM checkout_sessions WHERE store_id = ? AND customer_id = ?", (store_id, str(customer_id)))
-        conn.commit()
-    finally:
-        conn.close()
+    with write_transaction() as conn:
+        conn.execute(
+            "DELETE FROM checkout_sessions WHERE store_id = ? AND customer_id = ?",
+            (store_id, str(customer_id))
+        )
 
 
 # --- Orders & Order Items Operations ---
@@ -966,11 +1103,21 @@ def create_order_from_cart(
 ):
     first_item = cart_items[0]
     total_units = sum(it["quantity"] for it in cart_items)
+    clean_discount_code = str(discount_code or "").strip().upper()
+    now_iso = _utc_now_iso()
 
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
-        now_iso = _utc_now_iso()
+
+        if clean_discount_code:
+            cur.execute("""
+                UPDATE discount_codes
+                SET used_count = used_count + 1
+                WHERE store_id = ? AND code = ? AND is_active = 1
+                  AND (max_uses = 0 OR used_count < max_uses)
+            """, (store_id, clean_discount_code))
+            if cur.rowcount == 0:
+                raise ValueError("کد تخفیف وارد شده دیگر معتبر نیست یا سقف استفاده آن تکمیل شده است.")
 
         cur.execute("""
             INSERT INTO orders (
@@ -988,7 +1135,7 @@ def create_order_from_cart(
             first_item.get("selected_size", ""),
             int(total_amount),
             int(shipping_cost),
-            str(discount_code or ""),
+            clean_discount_code,
             int(discount_amount),
             recipient_name,
             phone_number,
@@ -1017,39 +1164,60 @@ def create_order_from_cart(
                 it["line_total"]
             ))
 
-        if discount_code:
-            cur.execute("""
-                UPDATE discount_codes
-                SET used_count = used_count + 1
-                WHERE store_id = ? AND code = ?
-                  AND (max_uses = 0 OR used_count < max_uses)
-            """, (store_id, discount_code))
-
-        conn.commit()
         return order_id
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
 
 
-def get_order_items(order_id):
-    conn = get_connection()
+def get_order_items(order_id, conn=None):
+    own_conn = conn is None
+    active_conn = get_connection() if own_conn else conn
     try:
-        cur = conn.cursor()
+        cur = active_conn.cursor()
         cur.execute("SELECT * FROM order_items WHERE order_id = ? ORDER BY id ASC", (order_id,))
         return [dict(r) for r in cur.fetchall()]
     finally:
-        conn.close()
+        if own_conn:
+            active_conn.close()
 
 
-def enrich_order_with_items(order_dict):
-    items = get_order_items(order_dict["id"])
+def _enrich_orders_batch(orders, conn=None):
+    if not orders:
+        return []
+
+    order_ids = [o["id"] for o in orders]
+    items_by_order = {oid: [] for oid in order_ids}
+
+    own_conn = conn is None
+    active_conn = get_connection() if own_conn else conn
+    try:
+        cur = active_conn.cursor()
+        for i in range(0, len(order_ids), 500):
+            chunk = order_ids[i:i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cur.execute(
+                f"SELECT * FROM order_items WHERE order_id IN ({placeholders}) ORDER BY id ASC",
+                tuple(chunk),
+            )
+            for row in cur.fetchall():
+                items_by_order[row["order_id"]].append(dict(row))
+    finally:
+        if own_conn:
+            active_conn.close()
+
+    for o in orders:
+        items = items_by_order.get(o["id"], [])
+        o["items"] = items
+        if items:
+            o["items_summary"] = " + ".join(f"{it['product_name']} ({it['quantity']})" for it in items)
+        else:
+            o["items_summary"] = ""
+    return orders
+
+
+def enrich_order_with_items(order_dict, conn=None):
+    items = get_order_items(order_dict["id"], conn=conn)
     order_dict["items"] = items
-    if len(items) > 0:
-        parts = [f"{it['product_name']} ({it['quantity']})" for it in items]
-        order_dict["items_summary"] = " + ".join(parts)
+    if items:
+        order_dict["items_summary"] = " + ".join(f"{it['product_name']} ({it['quantity']})" for it in items)
     else:
         order_dict["items_summary"] = ""
     return order_dict
@@ -1061,12 +1229,11 @@ def get_order_by_id(order_id):
         cur = conn.cursor()
         cur.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
         row = cur.fetchone()
+        if row is None:
+            return None
+        return enrich_order_with_items(dict(row), conn=conn)
     finally:
         conn.close()
-
-    if row is None:
-        return None
-    return enrich_order_with_items(dict(row))
 
 
 def get_order_by_authority(authority):
@@ -1077,38 +1244,35 @@ def get_order_by_authority(authority):
         cur = conn.cursor()
         cur.execute("SELECT * FROM orders WHERE authority = ?", (authority,))
         row = cur.fetchone()
+        if row is None:
+            return None
+        return enrich_order_with_items(dict(row), conn=conn)
     finally:
         conn.close()
-
-    if row is None:
-        return None
-    return enrich_order_with_items(dict(row))
 
 
 def set_order_authority(order_id, authority):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         conn.execute("UPDATE orders SET authority = ? WHERE id = ?", (authority, order_id))
-        conn.commit()
-    finally:
-        conn.close()
 
 
-def mark_order_paid_and_reduce_stock(order_id, ref_id):
-    conn = get_connection()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
+def mark_order_paid_once(order_id, ref_id):
+    """
+    Atomically transitions an order to 'paid' and reduces stock once.
+    Returns (ok, newly_paid).
+    """
+    with write_transaction() as conn:
         cur = conn.cursor()
-
-        cur.execute("SELECT id, product_id, quantity, status FROM orders WHERE id = ?", (order_id,))
+        cur.execute(
+            "SELECT id, store_id, product_id, quantity, status FROM orders WHERE id = ?",
+            (order_id,)
+        )
         order_row = cur.fetchone()
         if order_row is None:
-            conn.rollback()
-            return False
+            return False, False
 
         if order_row["status"] == "paid":
-            conn.rollback()
-            return True
+            return True, False
 
         cur.execute("""
             UPDATE orders
@@ -1119,31 +1283,30 @@ def mark_order_paid_and_reduce_stock(order_id, ref_id):
         """, (str(ref_id), order_id))
 
         if cur.rowcount == 0:
-            conn.rollback()
-            return True
+            return True, False
 
         cur.execute("SELECT product_id, quantity FROM order_items WHERE order_id = ?", (order_id,))
         items = cur.fetchall()
+        store_id = order_row["store_id"]
 
-        if len(items) > 0:
+        if items:
             for it in items:
                 cur.execute(
-                    "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
-                    (it["quantity"], it["product_id"])
+                    "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ? AND store_id = ?",
+                    (it["quantity"], it["product_id"], store_id)
                 )
         else:
             cur.execute(
-                "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ?",
-                (order_row["quantity"], order_row["product_id"])
+                "UPDATE products SET stock = MAX(0, stock - ?) WHERE id = ? AND store_id = ?",
+                (order_row["quantity"], order_row["product_id"], store_id)
             )
 
-        conn.commit()
-        return True
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+        return True, True
+
+
+def mark_order_paid_and_reduce_stock(order_id, ref_id):
+    ok, _ = mark_order_paid_once(order_id, ref_id)
+    return ok
 
 
 def get_all_orders(store_id=1):
@@ -1152,10 +1315,26 @@ def get_all_orders(store_id=1):
         cur = conn.cursor()
         cur.execute("SELECT * FROM orders WHERE store_id = ? ORDER BY id DESC", (store_id,))
         rows = [dict(r) for r in cur.fetchall()]
+        return _enrich_orders_batch(rows, conn=conn)
     finally:
         conn.close()
 
-    return [enrich_order_with_items(r) for r in rows]
+
+def get_orders_by_customer(customer_id, store_id=1, limit=10):
+    safe_limit = max(1, min(50, int(limit or 10)))
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT * FROM orders
+            WHERE store_id = ? AND customer_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+        """, (store_id, str(customer_id), safe_limit))
+        rows = [dict(r) for r in cur.fetchall()]
+        return _enrich_orders_batch(rows, conn=conn)
+    finally:
+        conn.close()
 
 
 def update_order_fulfillment(order_id, store_id, fulfillment_status, tracking_code=""):
@@ -1167,8 +1346,7 @@ def update_order_fulfillment(order_id, store_id, fulfillment_status, tracking_co
     if fulfillment_status == "shipped" and len(clean_tracking) < 5:
         return False, "برای ثبت وضعیت ارسال‌شده، وارد کردن کد رهگیری پستی الزامی است."
 
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute("SELECT * FROM orders WHERE id = ? AND store_id = ?", (order_id, store_id))
         row = cur.fetchone()
@@ -1188,11 +1366,10 @@ def update_order_fulfillment(order_id, store_id, fulfillment_status, tracking_co
                 shipped_at = ?
             WHERE id = ? AND store_id = ?
         """, (fulfillment_status, final_tracking, shipped_at, order_id, store_id))
-        conn.commit()
-    finally:
-        conn.close()
 
-    return True, get_order_by_id(order_id)
+        cur.execute("SELECT * FROM orders WHERE id = ? AND store_id = ?", (order_id, store_id))
+        updated_row = cur.fetchone()
+        return True, enrich_order_with_items(dict(updated_row), conn=conn)
 
 
 def lookup_order_by_id_and_phone(store_id, order_id, raw_phone):
@@ -1495,10 +1672,11 @@ def get_store_sales_analytics(store_id=1, days=14):
 
 # --- Product Reviews & Ratings Operations ---
 
-def get_product_rating_stats_map(store_id, product_id=None):
-    conn = get_connection()
+def get_product_rating_stats_map(store_id, product_id=None, conn=None):
+    own_conn = conn is None
+    active_conn = get_connection() if own_conn else conn
     try:
-        cur = conn.cursor()
+        cur = active_conn.cursor()
         if product_id is not None:
             cur.execute("""
                 SELECT product_id, COUNT(*) AS cnt, AVG(rating) AS avg_rating
@@ -1515,7 +1693,8 @@ def get_product_rating_stats_map(store_id, product_id=None):
             """, (store_id,))
         rows = cur.fetchall()
     finally:
-        conn.close()
+        if own_conn:
+            active_conn.close()
 
     stats = {}
     for r in rows:
@@ -1541,10 +1720,6 @@ def get_order_reviewable_items(store_id, order_id, raw_phone):
 
     if order["status"] != "paid":
         return False, "ثبت نظر فقط برای سفارش‌های پرداخت‌شده امکان‌پذیر است."
-
-    # اگر خواستید نظردهی را فقط به سفارش‌های تحویل‌شده محدود کنید، دو خط زیر را فعال کنید:
-    # if order.get("fulfillment_status") != "delivered":
-    #     return False, "ثبت نظر پس از تحویل نهایی مرسوله فعال می‌شود."
 
     conn = get_connection()
     try:
@@ -1628,22 +1803,18 @@ def submit_product_review(store_id, order_id, raw_phone, product_id, rating, com
     clean_phone = normalize_mobile_lookup(raw_phone)
     now_iso = _utc_now_iso()
 
-    conn = get_connection()
     try:
-        cur = conn.cursor()
-        cur.execute("""
-            INSERT INTO product_reviews (
-                store_id, product_id, order_id, customer_name, phone_number,
-                rating, comment, seller_reply, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'pending', ?)
-        """, (store_id, safe_pid, int(order_id), clean_name, clean_phone, safe_rating, clean_comment, now_iso))
-        new_id = cur.lastrowid
-        conn.commit()
+        with write_transaction() as conn:
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO product_reviews (
+                    store_id, product_id, order_id, customer_name, phone_number,
+                    rating, comment, seller_reply, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '', 'pending', ?)
+            """, (store_id, safe_pid, int(order_id), clean_name, clean_phone, safe_rating, clean_comment, now_iso))
+            new_id = cur.lastrowid
     except sqlite3.IntegrityError:
-        conn.rollback()
         return False, "برای این محصول در این سفارش قبلاً نظر ثبت شده است."
-    finally:
-        conn.close()
 
     return True, {
         "id": new_id,
@@ -1731,8 +1902,7 @@ def update_review_moderation(review_id, store_id, status, seller_reply=None):
     if status not in valid_statuses:
         return False, "وضعیت نظر نامعتبر است."
 
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         if seller_reply is None:
             cur.execute("""
@@ -1747,9 +1917,6 @@ def update_review_moderation(review_id, store_id, status, seller_reply=None):
                 WHERE id = ? AND store_id = ?
             """, (status, str(seller_reply).strip()[:1000], int(review_id), store_id))
         updated = cur.rowcount > 0
-        conn.commit()
-    finally:
-        conn.close()
 
     if not updated:
         return False, "نظر مورد نظر یافت نشد."
@@ -1757,18 +1924,13 @@ def update_review_moderation(review_id, store_id, status, seller_reply=None):
 
 
 def delete_review(review_id, store_id):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute(
             "DELETE FROM product_reviews WHERE id = ? AND store_id = ?",
             (int(review_id), store_id)
         )
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 # --- Discount Codes Operations ---
@@ -1785,23 +1947,24 @@ def create_discount_code(store_id, raw_code, discount_type, discount_value, max_
     if discount_type == "percent" and val > 95:
         return False, "تخفیف درصدی نمی‌تواند بیشتر از ۹۵٪ باشد."
 
-    conn = get_connection()
+    now_iso = _utc_now_iso()
     try:
-        cur = conn.cursor()
-        cur.execute("SELECT id FROM discount_codes WHERE store_id = ? AND code = ?", (store_id, clean_code))
-        if cur.fetchone() is not None:
-            return False, "این کد تخفیف قبلاً ثبت شده است."
+        with write_transaction() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT id FROM discount_codes WHERE store_id = ? AND code = ?",
+                (store_id, clean_code)
+            )
+            if cur.fetchone() is not None:
+                return False, "این کد تخفیف قبلاً ثبت شده است."
 
-        now_iso = _utc_now_iso()
-        cur.execute("""
-            INSERT INTO discount_codes (store_id, code, discount_type, discount_value, max_uses, used_count, is_active, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, 1, ?)
-        """, (store_id, clean_code, discount_type, val, max(0, int(max_uses or 0)), now_iso))
-        new_id = cur.lastrowid
-        conn.commit()
-        return True, new_id
-    finally:
-        conn.close()
+            cur.execute("""
+                INSERT INTO discount_codes (store_id, code, discount_type, discount_value, max_uses, used_count, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, 1, ?)
+            """, (store_id, clean_code, discount_type, val, max(0, int(max_uses or 0)), now_iso))
+            return True, cur.lastrowid
+    except sqlite3.IntegrityError:
+        return False, "این کد تخفیف قبلاً ثبت شده است."
 
 
 def get_store_discount_codes(store_id=1):
@@ -1849,45 +2012,31 @@ def validate_discount_code(store_id, raw_code, subtotal_amount):
 
 
 def toggle_discount_code(code_id, store_id):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute(
             "UPDATE discount_codes SET is_active = CASE WHEN is_active = 1 THEN 0 ELSE 1 END WHERE id = ? AND store_id = ?",
             (code_id, store_id)
         )
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 def delete_discount_code(code_id, store_id):
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM discount_codes WHERE id = ? AND store_id = ?", (code_id, store_id))
-        ok = cur.rowcount > 0
-        conn.commit()
-        return ok
-    finally:
-        conn.close()
+        return cur.rowcount > 0
 
 
 # --- Chat Logs & Abandoned Cart Reminders ---
 
 def save_chat_message(customer_id, role, message_text, store_id=1):
-    conn = get_connection()
-    try:
-        now_iso = _utc_now_iso()
+    now_iso = _utc_now_iso()
+    with write_transaction() as conn:
         conn.execute("""
             INSERT INTO chat_messages (store_id, customer_id, role, message_text, created_at)
             VALUES (?, ?, ?, ?, ?)
         """, (store_id, str(customer_id), role, str(message_text), now_iso))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def get_recent_chat_history(customer_id, limit=8, store_id=1):
@@ -1903,10 +2052,7 @@ def get_recent_chat_history(customer_id, limit=8, store_id=1):
     finally:
         conn.close()
 
-    history = []
-    for r in reversed(rows):
-        history.append({"role": r["role"], "content": r["message_text"]})
-    return history
+    return [{"role": r["role"], "content": r["message_text"]} for r in reversed(rows)]
 
 
 def get_store_chat_threads(store_id=1):
@@ -1914,30 +2060,32 @@ def get_store_chat_threads(store_id=1):
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT customer_id, MAX(id) AS last_id
-            FROM chat_messages
-            WHERE store_id = ?
-            GROUP BY customer_id
-            ORDER BY last_id DESC
-            LIMIT 50
+            SELECT m.customer_id, m.message_text, m.created_at
+            FROM chat_messages m
+            JOIN (
+                SELECT customer_id, MAX(id) AS last_id
+                FROM chat_messages
+                WHERE store_id = ?
+                GROUP BY customer_id
+                ORDER BY last_id DESC
+                LIMIT 50
+            ) latest ON latest.last_id = m.id
+            ORDER BY m.id DESC
         """, (store_id,))
-        thread_rows = cur.fetchall()
-
-        threads = []
-        for tr in thread_rows:
-            cur.execute("SELECT message_text, created_at FROM chat_messages WHERE id = ?", (tr["last_id"],))
-            msg_row = cur.fetchone()
-            cid = tr["customer_id"]
-            channel = "تلگرام" if str(cid).startswith("tg_") else "وب‌سایت"
-            threads.append({
-                "customer_id": cid,
-                "channel": channel,
-                "last_message": msg_row["message_text"] if msg_row else "",
-                "updated_at": msg_row["created_at"] if msg_row else ""
-            })
-        return threads
+        rows = cur.fetchall()
     finally:
         conn.close()
+
+    threads = []
+    for r in rows:
+        cid = r["customer_id"]
+        threads.append({
+            "customer_id": cid,
+            "channel": "تلگرام" if str(cid).startswith("tg_") else "وب‌سایت",
+            "last_message": r["message_text"] or "",
+            "updated_at": r["created_at"] or ""
+        })
+    return threads
 
 
 def get_full_chat_thread(store_id, customer_id):
@@ -1969,19 +2117,19 @@ def get_abandoned_pending_orders(store_id, minutes_threshold):
             ORDER BY id ASC
         """, (store_id, cutoff))
         rows = [dict(r) for r in cur.fetchall()]
+        return _enrich_orders_batch(rows, conn=conn)
     finally:
         conn.close()
-
-    return [enrich_order_with_items(r) for r in rows]
 
 
 def mark_order_reminder_sent(order_id):
-    conn = get_connection()
-    try:
-        conn.execute("UPDATE orders SET reminder_sent = 1 WHERE id = ?", (order_id,))
-        conn.commit()
-    finally:
-        conn.close()
+    with write_transaction() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE orders SET reminder_sent = 1 WHERE id = ? AND status = 'pending' AND reminder_sent = 0",
+            (order_id,)
+        )
+        return cur.rowcount > 0
 
 
 # --- Super Admin Operations ---
@@ -1991,28 +2139,21 @@ def get_super_admin_overview():
     try:
         cur = conn.cursor()
         cur.execute("""
-            SELECT id, store_name, slug, owner_name, email,
-                   is_active, plan_type, max_orders_limit, created_at
-            FROM stores
-            ORDER BY id ASC
+            SELECT s.id, s.store_name, s.slug, s.owner_name, s.email,
+                   s.is_active, s.plan_type, s.max_orders_limit, s.created_at,
+                   COUNT(o.id) AS paid_orders_count,
+                   COALESCE(SUM(o.total_amount), 0) AS store_revenue
+            FROM stores s
+            LEFT JOIN orders o ON o.store_id = s.id AND o.status = 'paid'
+            GROUP BY s.id
+            ORDER BY s.id ASC
         """)
         stores = [dict(r) for r in cur.fetchall()]
-
-        total_gmv = 0
-        total_paid_orders = 0
-
-        for st in stores:
-            cur.execute(
-                "SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS rev FROM orders WHERE store_id = ? AND status = 'paid'",
-                (st["id"],)
-            )
-            agg = cur.fetchone()
-            st["paid_orders_count"] = agg["cnt"]
-            st["store_revenue"] = agg["rev"]
-            total_gmv += agg["rev"]
-            total_paid_orders += agg["cnt"]
     finally:
         conn.close()
+
+    total_gmv = sum(st["store_revenue"] for st in stores)
+    total_paid_orders = sum(st["paid_orders_count"] for st in stores)
 
     return {
         "total_stores": len(stores),
@@ -2028,8 +2169,7 @@ def update_store_plan_and_status(store_id, is_active, plan_type, max_orders_limi
     if clean_plan not in valid_plans:
         return False, "نوع پلن انتخاب‌شده نامعتبر است."
 
-    conn = get_connection()
-    try:
+    with write_transaction() as conn:
         cur = conn.cursor()
         cur.execute("""
             UPDATE stores
@@ -2042,8 +2182,5 @@ def update_store_plan_and_status(store_id, is_active, plan_type, max_orders_limi
                 "DELETE FROM auth_sessions WHERE role = 'seller' AND store_id = ?",
                 (int(store_id),)
             )
-        conn.commit()
-    finally:
-        conn.close()
 
     return ok, "" if ok else "فروشگاه یافت نشد."
