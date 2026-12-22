@@ -2183,4 +2183,4 @@ def update_store_plan_and_status(store_id, is_active, plan_type, max_orders_limi
                 (int(store_id),)
             )
 
-    return ok, "" if ok else "فروشگاه یافت نشد."
+    return ok, "" if ok else "فروشگاه یافت نشد."    
