@@ -673,7 +673,7 @@ def remove_from_store_customer_cart(store_slug: str, customer_id: str, cart_item
     if not removed:
         raise HTTPException(status_code=404, detail="آیتم سبد خرید یافت نشد")
 
-    items = database.get_customer_cart(store["id"], customer_id)
+    items = database.get_customer_cart(store["id"], req.customer_id) if False else database.get_customer_cart(store["id"], customer_id)
     subtotal = sum(i["line_total"] for i in items)
     total_units = sum(i["quantity"] for i in items)
     return {
@@ -802,6 +802,40 @@ def payment_callback(Authority: str = "", Status: str = ""):
     store_name = store["store_name"] if store is not None else "فروشگاه"
     safe_store_name = html.escape(store_name)
 
+    def _build_items_summary(target_order):
+        items = target_order.get("items") or []
+        items_text_lines = []
+        for idx, it in enumerate(items, start=1):
+            meta = []
+            if it.get("selected_color"):
+                meta.append(f"رنگ: {it['selected_color']}")
+            if it.get("selected_size"):
+                meta.append(f"سایز: {it['selected_size']}")
+            meta_str = f" ({' | '.join(meta)})" if meta else ""
+            items_text_lines.append(f"{idx}. {it['product_name']}{meta_str} × {it['quantity']} عدد")
+        return "\n".join(items_text_lines) if items_text_lines else f"سفارش #{int(target_order['id'])}"
+
+    def _render_paid_receipt(target_order, ref_id_value, items_summary_block):
+        safe_ref_id = html.escape(str(ref_id_value))
+        safe_items_block = html.escape(items_summary_block)
+        return HTMLResponse(
+            content=f"""
+            <div dir="rtl" style="font-family:Tahoma;max-width:480px;margin:60px auto;background:#ecfdf5;border:1px solid #a7f3d0;padding:26px;border-radius:14px;text-align:center;">
+                <h2 style="color:#047857;margin-top:0;">پرداخت با موفقیت انجام شد!</h2>
+                <p style="color:#334155;font-size:14px;">فروشگاه: <strong>{safe_store_name}</strong></p>
+                <p style="color:#334155;font-size:14px;">شماره سفارش: <strong>#{int(target_order['id'])}</strong></p>
+                <p style="color:#334155;font-size:14px;">کد پیگیری بانکی: <strong>{safe_ref_id}</strong></p>
+                <p style="color:#065f46;font-size:15px;font-weight:bold;">مبلغ پرداختی: {int(target_order['total_amount']):,} تومان</p>
+                <div style="background:#ffffff;border-radius:10px;padding:12px;margin-top:14px;text-align:right;font-size:13px;color:#334155;white-space:pre-line;">{safe_items_block}</div>
+            </div>
+            """
+        )
+
+    if order["status"] == "paid":
+        canonical_ref_id = str(order.get("ref_id") or "")
+        items_summary_block = _build_items_summary(order)
+        return _render_paid_receipt(order, canonical_ref_id, items_summary_block)
+
     if Status != "OK":
         return HTMLResponse(
             content=f"""
@@ -821,33 +855,30 @@ def payment_callback(Authority: str = "", Status: str = ""):
 
     if verify_res.get("ok") is True:
         ref_id = str(verify_res.get("ref_id", ""))
-        safe_ref_id = html.escape(ref_id)
-        was_already_paid = (order["status"] == "paid")
+        ok, newly_paid = database.mark_order_paid_once(order["id"], ref_id)
+        if not ok:
+            return HTMLResponse(
+                content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:50px;'>سفارش مرتبط با این تراکنش یافت نشد.</h3>",
+                status_code=404
+            )
 
-        database.mark_order_paid_and_reduce_stock(order["id"], ref_id)
         updated_order = database.get_order_by_id(order["id"])
+        if updated_order is None:
+            return HTMLResponse(
+                content="<h3 dir='rtl' style='font-family:Tahoma;text-align:center;margin-top:50px;'>سفارش مرتبط با این تراکنش یافت نشد.</h3>",
+                status_code=404
+            )
 
-        items = updated_order.get("items") or []
-        items_text_lines = []
-        for idx, it in enumerate(items, start=1):
-            meta = []
-            if it.get("selected_color"):
-                meta.append(f"رنگ: {it['selected_color']}")
-            if it.get("selected_size"):
-                meta.append(f"سایز: {it['selected_size']}")
-            meta_str = f" ({' | '.join(meta)})" if meta else ""
-            items_text_lines.append(f"{idx}. {it['product_name']}{meta_str} × {it['quantity']} عدد")
+        canonical_ref_id = str(updated_order.get("ref_id") or ref_id)
+        items_summary_block = _build_items_summary(updated_order)
 
-        items_summary_block = "\n".join(items_text_lines) if items_text_lines else f"سفارش #{int(order['id'])}"
-        safe_items_block = html.escape(items_summary_block)
-
-        if not was_already_paid:
+        if newly_paid:
             if str(order["customer_id"]).startswith("tg_") and store is not None:
                 raw_chat_id = str(order["customer_id"]).replace("tg_", "", 1)
                 receipt_msg = (
                     f"پرداخت شما در «{store_name}» با موفقیت تایید شد!\n\n"
                     f"شماره سفارش: #{order['id']}\n"
-                    f"کد پیگیری تراکنش: {ref_id}\n"
+                    f"کد پیگیری تراکنش: {canonical_ref_id}\n"
                     f"مبلغ پرداختی: {order['total_amount']:,} تومان\n\n"
                     f"اقلام سفارش:\n{items_summary_block}\n\n"
                     "سفارش شما در صف آماده‌سازی و ارسال قرار گرفت."
@@ -861,18 +892,13 @@ def payment_callback(Authority: str = "", Status: str = ""):
             if store is not None:
                 telegram_bot.send_seller_order_alert(store, updated_order, event_type="paid")
 
-        return HTMLResponse(
-            content=f"""
-            <div dir="rtl" style="font-family:Tahoma;max-width:480px;margin:60px auto;background:#ecfdf5;border:1px solid #a7f3d0;padding:26px;border-radius:14px;text-align:center;">
-                <h2 style="color:#047857;margin-top:0;">پرداخت با موفقیت انجام شد!</h2>
-                <p style="color:#334155;font-size:14px;">فروشگاه: <strong>{safe_store_name}</strong></p>
-                <p style="color:#334155;font-size:14px;">شماره سفارش: <strong>#{int(order['id'])}</strong></p>
-                <p style="color:#334155;font-size:14px;">کد پیگیری بانکی: <strong>{safe_ref_id}</strong></p>
-                <p style="color:#065f46;font-size:15px;font-weight:bold;">مبلغ پرداختی: {int(order['total_amount']):,} تومان</p>
-                <div style="background:#ffffff;border-radius:10px;padding:12px;margin-top:14px;text-align:right;font-size:13px;color:#334155;white-space:pre-line;">{safe_items_block}</div>
-            </div>
-            """
-        )
+        return _render_paid_receipt(updated_order, canonical_ref_id, items_summary_block)
+
+    latest_order = database.get_order_by_id(order["id"])
+    if latest_order is not None and latest_order["status"] == "paid":
+        canonical_ref_id = str(latest_order.get("ref_id") or "")
+        items_summary_block = _build_items_summary(latest_order)
+        return _render_paid_receipt(latest_order, canonical_ref_id, items_summary_block)
 
     safe_err = html.escape(str(verify_res.get("error", "تایید تراکنش ناموفق بود.")))
     return HTMLResponse(
